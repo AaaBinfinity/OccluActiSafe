@@ -1,6 +1,7 @@
 """N17本机原生YOLO训练：全面留证、两权重与epoch边界恢复。"""
 import copy
 import csv
+from contextlib import ExitStack
 import gc
 import io
 import json
@@ -19,12 +20,44 @@ from .detector_local_visuals import label_diagnostics,capture_validation
 from .run_store import append_json,write_json,sha256
 
 
-def append_csv(path,row):
-    path=Path(path);exists=path.exists()
-    with path.open('a',encoding='utf-8',newline='') as f:
-        writer=csv.DictWriter(f,fieldnames=list(row))
-        if not exists:writer.writeheader()
-        writer.writerow(row);f.flush()
+class StepJournal:
+    """训练进程复用文件句柄，每次尝试只编码一次，每行立即可读。"""
+
+    def __init__(self, directory, stack):
+        self.directory = Path(directory)
+        self.stack = stack
+        self.streams = {}
+        self.buffer = io.StringIO(newline='')
+        self.writer = None
+
+    def _take_line(self):
+        line = self.buffer.getvalue()
+        self.buffer.seek(0)
+        self.buffer.truncate()
+        return line
+
+    def _append(self, name, line):
+        stream = self.streams.get(name)
+        if stream is None:
+            stream = self.stack.enter_context((self.directory / name).open('a', encoding='utf-8', newline=''))
+            self.streams[name] = stream
+            if stream.tell() == 0:
+                stream.write(self.header)
+        stream.write(line)
+        stream.flush()
+
+    def record(self, row):
+        if self.writer is None:
+            self.writer = csv.DictWriter(self.buffer, fieldnames=tuple(row))
+            self.writer.writeheader()
+            self.header = self._take_line()
+        self.writer.writerow(row)
+        line = self._take_line()
+        self._append('逐批次优化尝试.csv', line)
+        if row['update_applied']:
+            if not math.isfinite(row['gradient_norm']):
+                raise FloatingPointError('实际更新含非有限梯度')
+            self._append('逐步优化指标.csv', line)
 
 
 def cpu_tree(value):
@@ -52,6 +85,12 @@ def rich_trainer_class(expected_batch,policy,options):
             self._local_options=options;self._local_epoch_stats={};self._local_restored=None
             super().__init__(*args,**kwargs)
             self.add_callback('on_fit_epoch_end',self._local_validation_finished)
+
+        def train(self):
+            with ExitStack() as stack:
+                self._step_journal = StepJournal(self.save_dir, stack)
+                self._process = psutil.Process()
+                return super().train()
 
         def check_resume(self,overrides):
             super().check_resume(overrides)
@@ -209,12 +248,9 @@ def rich_trainer_class(expected_batch,policy,options):
                      step_seconds=time.perf_counter()-self._n17_started,
                      elapsed_seconds=self._local_elapsed_offset+time.perf_counter()-self._n17_elapsed,
                      gpu_allocated_mib=torch.cuda.memory_allocated()/2**20,gpu_reserved_mib=torch.cuda.memory_reserved()/2**20,
-                     host_rss_mib=psutil.Process().memory_info().rss/2**20,image_files=json.dumps(self._n17_files,ensure_ascii=False),
+                     host_rss_mib=self._process.memory_info().rss/2**20,image_files=json.dumps(self._n17_files,ensure_ascii=False),
                      update_applied=applied,amp_scale_before=before,amp_scale_after=after)
-            append_csv(self.save_dir/'逐批次优化尝试.csv',row)
-            if applied:
-                if not math.isfinite(float(norm)):raise FloatingPointError('实际更新含非有限梯度')
-                append_csv(self.save_dir/'逐步优化指标.csv',row)
+            self._step_journal.record(row)
             stats=self._local_epoch_stats.setdefault(self.epoch+1,{'batches':0,'applied_updates':0,'amp_skips':0,'image_exposures':0,'target_exposures':0})
             stats['batches']+=1;stats['applied_updates']+=int(applied);stats['amp_skips']+=int(not applied)
             stats['image_exposures']+=self._n17_images;stats['target_exposures']+=self._n17_targets
@@ -225,7 +261,7 @@ def rich_trainer_class(expected_batch,policy,options):
             stats=self._local_epoch_stats[self.epoch+1]
             append_json(self.save_dir/'逐轮优化与资源.jsonl',{'epoch':self.epoch+1,**stats,
                         'gpu_peak_allocated_cumulative_mib':torch.cuda.max_memory_allocated()/2**20,
-                        'host_rss_mib':psutil.Process().memory_info().rss/2**20})
+                        'host_rss_mib':self._process.memory_info().rss/2**20})
             if stats['applied_updates']==0:raise FloatingPointError('整轮无实际参数更新，不能当作有效训练')
 
         def save_model(self):
