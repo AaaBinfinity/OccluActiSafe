@@ -632,6 +632,36 @@
       "legacy_directory": "last_n17_local_yolo26x_seed43_bb8ee009a08547b9a54995d5da5096cd",
       "evidence_file": "本机训练任务.json",
       "evidence_sha256": "b07cc617be66ee4f2fbd2e07c1f33d31e2395311b5b47db8007f09803e4ea151"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLOv8x seed17 本机五轮固定预算训练、双权重与中文图集",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_local_yolov8x_seed17_cb201cdb0e5041ebb8d46ba1f0c210da",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolov8x_seed17_cb201cdb0e5041ebb8d46ba1f0c210da",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolov8x_seed17_cb201cdb0e5041ebb8d46ba1f0c210da",
+      "legacy_directory": "last_n17_local_yolov8x_seed17_cb201cdb0e5041ebb8d46ba1f0c210da",
+      "evidence_file": "本机训练任务.json",
+      "evidence_sha256": "9fd90d5c3a5a19a6a7e63b01dfd212e495058813bb0d6635dfc82b9abe70c348"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLOv8x seed29 本机五轮固定预算训练、双权重与中文图集",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_local_yolov8x_seed29_981f63e4e9aa4ba98d84d5510d817111",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolov8x_seed29_981f63e4e9aa4ba98d84d5510d817111",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolov8x_seed29_981f63e4e9aa4ba98d84d5510d817111",
+      "legacy_directory": "last_n17_local_yolov8x_seed29_981f63e4e9aa4ba98d84d5510d817111",
+      "evidence_file": "本机训练任务.json",
+      "evidence_sha256": "b7be064ec4d59d2189fa7de925335f7a41d99dd80a7404aeaf62e16275c02a6e"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLOv8x seed43 本机五轮固定预算训练、双权重与中文图集",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_local_yolov8x_seed43_fe409b8e4e374bf882ae2274db982023",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolov8x_seed43_fe409b8e4e374bf882ae2274db982023",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolov8x_seed43_fe409b8e4e374bf882ae2274db982023",
+      "legacy_directory": "last_n17_local_yolov8x_seed43_fe409b8e4e374bf882ae2274db982023",
+      "evidence_file": "本机训练任务.json",
+      "evidence_sha256": "305becfa92425560e21460eee425248836414e395cc38c01295c95da70ef4e48"
     }
   ],
   "retired_entries": [
