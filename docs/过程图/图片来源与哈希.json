@@ -2,11 +2,11 @@
   "schema_version": "process-images-3-summary",
   "storage": "external_artifacts",
   "path_base": "本机实际移动硬盘项目artifacts目录",
-  "image_count": 17280,
+  "image_count": 17304,
   "full_catalog": {
-    "artifact_path": "公共管理/01_图片与迁移核验/过程图片完整清单_bdb8fff2ce6fd9af5ee6783c44f919852f790f6dc3b2bd4fe824dfe5703c0795.json",
-    "sha256": "bdb8fff2ce6fd9af5ee6783c44f919852f790f6dc3b2bd4fe824dfe5703c0795",
-    "bytes": 13818671
+    "artifact_path": "公共管理/01_图片与迁移核验/过程图片完整清单_fd9bf5d31752ca607f6de579aa405feb3eef365b49254d0a12edca891b320555.json",
+    "sha256": "fd9bf5d31752ca607f6de579aa405feb3eef365b49254d0a12edca891b320555",
+    "bytes": 13833260
   },
   "migrated_repository_catalog": {
     "artifact_path": "公共管理/01_图片与迁移核验/过程图片完整清单_aae363b308cb16668a604c0f4f67e01a61331b0ebd363719f52e96ecf11ca7e7.json",

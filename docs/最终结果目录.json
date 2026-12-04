@@ -602,6 +602,16 @@
       "legacy_directory": "last_n17_x_batch_20261204",
       "evidence_file": "共同batch选择.json",
       "evidence_sha256": "5f49f4eea6c34634776170d4341d0d62938f8e8f3ae982a11d92aed61ba73c44"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLO26x 种子17双分辨率验证",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_resolution_yolo26x_seed17_960_1280",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_resolution_yolo26x_seed17_960_1280",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_resolution_yolo26x_seed17_960_1280",
+      "legacy_directory": "last_n17_resolution_yolo26x_seed17_960_1280",
+      "evidence_file": "产物清单.json",
+      "evidence_sha256": "5ee14399dae6c729e4755860828c93398099bf627845673c87e37ac1716d8107"
     }
   ],
   "retired_entries": [
