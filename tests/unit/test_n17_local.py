@@ -177,6 +177,32 @@ class LocalTaskTests(unittest.TestCase):
             self.assertEqual((target/p.name).read_text(encoding='utf-8').splitlines(),['epoch,attempt','1,1','1,2'])
             self.assertEqual(len((target/'早停判定.jsonl').read_text().splitlines()),1)
 
+    def test_resume_carries_indexed_validation_originals_and_rejects_changed_bytes(self):
+        from occluactisafe.experiments.detector_local_checkpoints import carry_validation_epochs
+        from occluactisafe.experiments.run_store import sha256, write_json
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            first, old_resume, new = base/'first', base/'old_resume', base/'new'
+            original = first/'逐轮验证原值/第0001轮.json'
+            write_json(original, {'epoch':1, 'phase':'epoch', 'classes':[]})
+            row = {'epoch':1, 'classes':[], 'source':str(original), 'sha256':sha256(original)}
+            index = '逐轮分类验证指标.jsonl'
+            first.joinpath(index).write_text(json.dumps(row)+'\n'+'{"partial":', encoding='utf-8')
+            old_resume.mkdir()
+            old_resume.joinpath(index).write_bytes(first.joinpath(index).read_bytes())
+            write_json(old_resume/'续训原始前缀来源.json', {'source':str(first), 'last_completed_epoch':1})
+            files = carry_validation_epochs(old_resume, new, 1)
+            target = new/'逐轮验证原值/第0001轮.json'
+            self.assertEqual(target.read_bytes(), original.read_bytes())
+            self.assertEqual(files[0]['carried_sha256'], row['sha256'])
+            self.assertEqual(files, carry_validation_epochs(old_resume, new, 1))
+            target.write_text('{}', encoding='utf-8')
+            with self.assertRaises(FileExistsError):
+                carry_validation_epochs(old_resume, new, 1)
+            original.write_text('{}', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                carry_validation_epochs(old_resume, base/'invalid', 1)
+
     def test_amp_skips_are_attempts_not_fabricated_parameter_updates(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);files=[str((root/f'{i}.jpg').resolve()) for i in range(4)];expected=Counter(files)

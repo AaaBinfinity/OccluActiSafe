@@ -52,10 +52,66 @@ def verify_checkpoint(directory):
     return {**record,'best_source_file':'best.pt'}
 
 
+def carry_validation_epochs(source, destination, epoch):
+    """按原索引的哈希复制已提交轮次的完整分类验证原值，保留原来源字段。"""
+    source, destination = Path(source), Path(destination)
+    index = source / '逐轮分类验证指标.jsonl'
+    if not index.is_file():
+        if (source / '逐轮验证原值').exists():
+            raise ValueError('逐轮验证原值缺少分类验证指标索引')
+        return []
+    records = []
+    with index.open(encoding='utf-8') as stream:
+        for number in range(1, epoch + 1):
+            line = stream.readline()
+            if not line:
+                raise ValueError('已提交逐轮分类验证索引不足')
+            row = json.loads(line)
+            relative = Path('逐轮验证原值') / f'第{number:04d}轮.json'
+            if row['epoch'] != number or Path(row['source']).name != relative.name:
+                raise ValueError('逐轮分类验证索引的轮次或文件名不符')
+            original = source / relative
+            if not original.exists():
+                # 旧版续训可能只携带索引。沿其已记录的前缀来源寻找原始文件。
+                parent = source
+                visited = {source.resolve()}
+                while not original.exists():
+                    chain = parent / '续训原始前缀来源.json'
+                    if not chain.is_file():
+                        raise ValueError(f'缺少已提交验证原值：{relative}')
+                    prior = read_json(chain)
+                    parent = Path(prior['source']).resolve()
+                    if number > prior['last_completed_epoch'] or parent in visited:
+                        raise ValueError('已提交验证原值的续训来源链无效')
+                    visited.add(parent)
+                    original = parent / relative
+                if original.resolve() != Path(row['source']).resolve():
+                    raise ValueError('验证原值与原分类索引来源不同')
+            raw = original.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            data = json.loads(raw)
+            if (digest != row['sha256'] or data['epoch'] != number or data['phase'] != 'epoch'
+                    or data['classes'] != row['classes']):
+                raise ValueError(f'逐轮分类验证原值身份或哈希不符：{original}')
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                if sha256(target) != digest:
+                    raise FileExistsError(target)
+            else:
+                with target.open('xb') as saved:
+                    saved.write(raw)
+            records.append({'file': relative.as_posix(), 'source': str(original),
+                            'source_sha256': digest, 'carried_sha256': sha256(target)})
+            if records[-1]['carried_sha256'] != digest:
+                raise OSError(f'续训目录验证原值写入不完整：{target}')
+    return records
+
+
 def carry_committed_logs(source, destination, epoch, counts=None):
     """复制已完成epoch的原始前缀到新续训目录；原失败目录和多出的尾部不修改。"""
     source,destination=Path(source),Path(destination);destination.mkdir(parents=True,exist_ok=True)
-    records=[]
+    records=carry_validation_epochs(source,destination,epoch)
     for name in ('逐步优化指标.csv','逐批次优化尝试.csv','results.csv'):
         old=source/name
         if not old.exists():continue
