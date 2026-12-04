@@ -25,9 +25,15 @@ class TerminalTests(unittest.TestCase):
         result,text=self.choose(['YOLOv8n','29','0.0003','8','train','y'])
         self.assertEqual((result['MODEL'],result['SEED'],result['LR0'],result['BATCH'],result['ACTION']),
                          ('YOLOv8n',29,.0003,8,'train'))
-        self.assertIn('最多300轮',text)
+        self.assertIn('4. train：新任务正式训练，固定5轮',text)
         self.assertIn('0.0003',text)
-        self.assertIn('早停耐心：10',text)
+        self.assertIn('固定5轮    早停耐心：5轮',text)
+
+    def test_menu_uses_requested_legacy_epoch_range(self):
+        opts=self.options(MAX_EPOCHS=300,MIN_EPOCHS=15,PATIENCE=10)
+        _,text=self.choose(['','','','','plan','y'],opts=opts)
+        self.assertIn('4. train：新任务正式训练，最少15轮，最多300轮',text)
+        self.assertIn('最少15轮，最多300轮    早停耐心：10轮',text)
 
     def test_numbered_model_and_action_accept_safe_defaults(self):
         result,_=self.choose(['2','','','','','y'])

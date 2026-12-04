@@ -6,9 +6,9 @@ SEED = 17
 ACTION = 'check'  # 菜单默认检查；在终端选择train并确认后才开始
 LR0 = 0.001  # 终端可输入0.0003等数值，实际写入训练配置
 
-MAX_EPOCHS = 300
-MIN_EPOCHS = 15
-PATIENCE = 10
+MAX_EPOCHS = 5
+MIN_EPOCHS = 5
+PATIENCE = 5
 # 本机32GB内存、16GB显存。YOLOv8n的batch32已做资源短测。
 BATCH_BY_SCALE = {'n': 32, 's': 4, 'm': 2, 'l': 1, 'x': 1}
 BATCH = BATCH_BY_SCALE[MODEL[-1].lower()]

@@ -74,10 +74,15 @@ class LocalTaskTests(unittest.TestCase):
     def test_fast_configuration_is_safe_and_independent_of_user_options(self):
         fast=local_options(DEFAULT_OPTIONS.with_name('n17_local_fast.py'))
         self.assertEqual((fast['ACTION'],fast['CPU_THREADS']),('check',4))
-        self.assertEqual((fast['MAX_EPOCHS'],fast['MIN_EPOCHS'],fast['PATIENCE']),(300,15,10))
+        self.assertEqual((fast['MAX_EPOCHS'],fast['MIN_EPOCHS'],fast['PATIENCE']),(5,5,5))
         self.assertEqual((fast['WORKERS'],fast['PREFETCH_FACTOR'],fast['VALIDATION_WORKERS']),(2,1,0))
         self.assertEqual((fast['BATCH'],fast['VALIDATION_BATCH'],fast['LR0'],fast['AMP']),(32,4,.001,True))
         self.assertEqual(fast['PAUSE_AFTER_EPOCH'],None)
+        env={'font_path':'fixture','source':{'source_fingerprint_sha256':'fixture'},
+             'input_verification':{'source_index_sha256':'fixture'}}
+        cfg=build_local_config(fast,env,{'index_sha256':'fixture'},Path('unused'))
+        self.assertEqual((cfg['training']['epochs'],cfg['training']['patience']),(5,5))
+        self.assertEqual(cfg['budget_policy'],{'criterion':'native_fitness','minimum_epochs':5,'patience':5})
 
     def test_larger_batch_probe_keeps_three_real_validation_batch_examples(self):
         from occluactisafe.experiments.detector_local import development_rows

@@ -35,11 +35,11 @@ class SeedQueueTests(unittest.TestCase):
         write_json(root / entry['id'] / '单项结果.json', {'status': status, 'recipe_sha256': recipe,
                    'scope': 'mechanism_only_no_training'})
 
-    def test_default_model_order_and_unchanged_training_defaults(self):
+    def test_default_model_order_and_five_epoch_recipe(self):
         value = self.options()
         self.assertEqual((value['local']['MODEL'], value['seeds']), ('YOLOv8n', (17, 29, 43)))
         self.assertEqual([value['local'][k] for k in ('ACTION', 'MAX_EPOCHS', 'MIN_EPOCHS', 'PATIENCE', 'BATCH', 'WORKERS', 'LR0')],
-                         ['check', 300, 15, 10, 32, 2, .001])
+                         ['check', 5, 5, 5, 32, 2, .001])
         self.assertEqual((value['local']['PREFETCH_FACTOR'],value['local']['VALIDATION_WORKERS']),(1,0))
 
     def test_only_ordered_unique_prescribed_seed_subsets_are_allowed(self):
@@ -62,6 +62,7 @@ class SeedQueueTests(unittest.TestCase):
                          ('YOLOv8n', .0003, 16, 'train'))
         self.assertEqual(opts['seeds'], (17, 29, 43))
         self.assertIn('旧seed17', '\n'.join(messages))
+        self.assertIn('固定5轮    早停耐心：5轮','\n'.join(messages))
 
     def test_menu_reprompts_invalid_values_and_defaults_to_check(self):
         answers = iter(['0', 'YOLO11m', 'nan', '', '0', '', '4', '', 'y'])
@@ -87,7 +88,7 @@ class SeedQueueTests(unittest.TestCase):
             for key in queue.OPTION_KEYS:
                 if key != 'SEED':
                     self.assertEqual(opts[0][key], opts[1][key])
-            self.assertEqual(plan['training_exposure_upper_bound'], 3 * 17003 * 300)
+            self.assertEqual(plan['training_exposure_upper_bound'], 3 * 17003 * 5)
 
     def test_sequential_success_and_normal_exit_after_last_seed(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -105,6 +106,23 @@ class SeedQueueTests(unittest.TestCase):
             self.assertEqual(state['status'], 'completed')
             self.assertEqual(state['counts'], {'completed': 3})
             self.assertFalse(state['full_comparison_complete'])
+
+    def test_new_defaults_do_not_rebind_the_previous_queue_recipe(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            site = folder/'本机配置.py'
+            current = self.options()['local']['options_source_bytes']
+            previous = current + b'\nMAX_EPOCHS=300\nMIN_EPOCHS=15\nPATIENCE=10\n'
+            site.write_bytes(previous)
+            options = self.options(LOCAL_CONFIG=str(site), OUTPUT_ROOT=str(folder/'output'), ACTION='plan')
+            with patch.object(queue, 'source_info', return_value=SOURCE), patch.object(queue, 'identity', return_value={}):
+                root = queue.create_queue(options)
+            site.write_bytes(current)
+            _, plan, _ = queue.load_queue(root)
+            frozen = queue.task_options(root, plan, 29)
+            self.assertEqual(frozen['options_source_bytes'], previous)
+            self.assertEqual([frozen[k] for k in ('MAX_EPOCHS','MIN_EPOCHS','PATIENCE')], [300,15,10])
+            self.assertEqual(plan['training_exposure_upper_bound'], 3*17003*300)
 
     def test_failure_continues_to_next_seed_without_retry_or_false_success(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -6,7 +6,7 @@ from .detector_local import ALL_MODELS,digest,selected_options
 from .run_store import now,write_json
 
 ACTIONS=[('check','环境与输入检查，不训练'),('plan','冻结本次计划，不训练'),
-         ('probe','真实短探针，开发数据1轮'),('train','新任务正式训练，最多300轮'),
+         ('probe','真实短探针，开发数据1轮'),('train','新任务正式训练，{epochs}'),
          ('resume','从同配方检查点续训')]
 
 
@@ -18,6 +18,13 @@ def effective_options(opts):
     return {k:str(v) if isinstance(v,Path) else v for k,v in opts.items() if k!='options_source_bytes'}
 
 
+def epoch_budget_text(opts):
+    low, high = opts['MIN_EPOCHS'], opts['MAX_EPOCHS']
+    if low == high:
+        return f'固定{high}轮'
+    return f'最少{low}轮，最多{high}轮'
+
+
 def display_options(opts,*,dry_run=False,output=print):
     output('\n本次任务摘要'+('（仅预览，不执行）' if dry_run else ''))
     output(f"  模型：{opts['MODEL']}    seed：{opts['SEED']}    操作：{opts['ACTION']}")
@@ -26,7 +33,7 @@ def display_options(opts,*,dry_run=False,output=print):
     output(f"  原生验证batch上限：{opts['VALIDATION_BATCH'] or '框架默认'}    GPU：{opts['DEVICE']}")
     if opts.get('VALIDATION_WORKERS') is not None or opts.get('PREFETCH_FACTOR') is not None:
         output(f"  训练预取：{opts.get('PREFETCH_FACTOR') if opts['WORKERS'] else '不启用'}    验证worker：{opts.get('VALIDATION_WORKERS') if opts.get('VALIDATION_WORKERS') is not None else '框架默认'}")
-    output(f"  上限：{opts['MAX_EPOCHS']}轮    最少：{opts['MIN_EPOCHS']}轮    早停耐心：{opts['PATIENCE']}轮")
+    output(f"  正式训练：{epoch_budget_text(opts)}    早停耐心：{opts['PATIENCE']}轮")
     if opts['ACTION']=='probe':output('  probe实际使用真实开发子集1轮，不是完整数据训练或收敛证明。')
     if opts['ACTION'] in ('check','plan'):output('  本次操作不启动模型训练。')
     if opts['RESUME_RUN']:output('  续训来源：'+str(opts['RESUME_RUN']))
@@ -88,7 +95,9 @@ def choose_options(opts,*,dry_run=False,input_fn=None,output=print):
         seed=ask('seed（正式比较通常17/29/43）',current['SEED'],integer)
         lr=ask('SGD初始学习率lr0（例如0.001或0.0003）',f"{current['LR0']:g}",rate)
         size=ask('batch（大尺寸起点未实测，建议先probe）',current['BATCH'],batch)
-        for i,(name,label) in enumerate(ACTIONS,1):output(f'  {i}. {name}：{label}')
+        epochs = epoch_budget_text(current)
+        for i,(name,label) in enumerate(ACTIONS,1):
+            output(f'  {i}. {name}：{label.format(epochs=epochs)}')
         selected_action=ask('运行操作',1,action)
         changes={'MODEL':chosen_model,'SEED':seed,'LR0':lr,'BATCH':size,'ACTION':selected_action}
         if selected_action=='resume':
