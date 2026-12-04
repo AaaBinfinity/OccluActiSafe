@@ -113,7 +113,7 @@ def overlay(rgb, row, detections, directory, index):
     image.save(directory/f'检测叠加_{row["domain"]}_{index:04d}.png')
 
 
-def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
+def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=None):
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError('N17验证必须使用本机CUDA')
@@ -146,7 +146,12 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
     try:
         model = YOLO(str(weights))
         result['parameter_count'] = sum(p.numel() for p in model.model.parameters())
-        result['gflops_960'] = float(get_flops(model.model, imgsz=cfg['evaluation']['imgsz']))
+        if forward_audit is None:
+            result['gflops_960'] = float(get_flops(model.model, imgsz=cfg['evaluation']['imgsz']))
+        else:
+            # FLOP分析会触发额外模型前向。严格曝光预算的调用方单独核对实际模型调用。
+            forward_audit.attach(model, cfg['classes'], __version__)
+            result['flops_status'] = 'not_profiled_under_forward_budget'
         e = cfg['evaluation']
         class_map = ({0:'pedestrian', 1:'cyclist', 2:'vehicle', 3:'cyclist', 5:'vehicle', 7:'vehicle'}
                      if stage == 'pretrained' else dict(enumerate(cfg['classes'])))
@@ -157,10 +162,16 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
         from PIL import Image
         rgb = np.asarray(Image.open(rows[0]['image']).convert('RGB'))
         for _ in range(e['warmup_frames']):
+            if forward_audit is not None:
+                forward_audit.begin('warmup')
             warm = detector.detect(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
             if warm.status == 'error':
                 raise RuntimeError(warm.error_message)
+            if forward_audit is not None:
+                forward_audit.finish()
         torch.cuda.synchronize()
+        if forward_audit is not None:
+            forward_audit.end_warmup()
         torch.cuda.reset_peak_memory_stats()
         tracker = ByteTrack(ByteTrackConfig())
         result['tracker_config'] = asdict(ByteTrackConfig())
@@ -176,6 +187,8 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
             io_ms = (time.perf_counter()-t_io)*1000
             ns = TrackNamespace(**row['namespace'])
             torch.cuda.synchronize()
+            if forward_audit is not None:
+                forward_audit.begin('model_val')
             t0 = time.perf_counter()
             det = detector.detect(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
             torch.cuda.synchronize()
@@ -193,6 +206,10 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
             append_json(root/'逐帧预测跟踪与计时.jsonl',
                         dict(key=row['key'], domain=row['domain'], status=det.status, error=det.error_message,
                              detections=[asdict(d) for d in det.items], tracks=[asdict(t) for t in tracks], **timing))
+            if forward_audit is not None:
+                if det.status == 'error':
+                    raise RuntimeError(det.error_message)
+                forward_audit.finish()
             if visualized[(row['domain'],row['camera_side'])] < 2:
                 overlay(rgb, row, det.items, root, index)
                 visualized[(row['domain'],row['camera_side'])] += 1
@@ -205,6 +222,9 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
                 visualized[(row['domain'],'failure')] += 1
             if (index+1)%500 == 0:
                 print(f'{candidate_id}真实验证 {index+1}/{len(rows)}', flush=True)
+        if forward_audit is not None:
+            forward_audit.verify_complete()
+            result['forward_budget'] = forward_audit.report()
         domains = {}
         for domain, frames in by_domain.items():
             domains[domain] = metric_summary(frames, e['confidence_operating'])
@@ -226,6 +246,9 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root):
         result.update(status='failed', finished_at=now(), error=repr(exc))
         raise
     finally:
+        if forward_audit is not None:
+            result['forward_budget'] = forward_audit.report()
+            forward_audit.close()
         write_json(root/'评测状态.json', result)
 
 
