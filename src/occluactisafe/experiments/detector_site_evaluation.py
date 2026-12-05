@@ -231,6 +231,9 @@ def run(phase, node=None):
     study = root/ROUND/'evaluation'
     directory = study/phase
     evidence = node/'03_验收证据'/STUDY
+    if phase=='confirm':
+        require(not (evidence/'为质量优先暂停旧确认监管.json').exists(),
+                '旧五轮确认已经暂停，须使用质量选组入口统一释放唯一确认')
     model = next(m for m in ev.expanded_models(['x']) if m['family']==MODEL)
     settings = runpy.run_path(str(PROJECT_ROOT/'configs/experiments/n17_local_fast.py'))
     official = Path(settings['INPUT_ROOT'])/'扩展权重'/model['weights']

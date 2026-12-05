@@ -27,10 +27,10 @@ def _table(path, rows):
         writer.writerows(rows)
 
 
-def _metric_sources(directory, arms):
+def _metric_sources(directory, arms, metric_directories=None):
     hashes, aps = {}, {}
     for name in ARMS:
-        source=directory/name/'验证指标.json'
+        source=(metric_directories[name] if metric_directories is not None else directory/name)/'验证指标.json'
         if not source.is_file():
             continue
         raw=read_json(source)
@@ -118,7 +118,7 @@ def _draw(folder,phase,arms):
                 plt.close(fig)
 
 
-def write_figures(directory, phase, arm_scores):
+def write_figures(directory, phase, arm_scores, *, metric_directories=None):
     """在指定阶段目录原子发布图表，返回相对该目录的全部文件 SHA-256。"""
     directory=Path(directory)
     require(phase in PHASE and set(arm_scores)==set(ARMS) and directory.is_dir(),'阶段或四权重输出不完整')
@@ -129,7 +129,7 @@ def write_figures(directory, phase, arm_scores):
         require(arm['seed']==seed and arm['stage']=='finetuned' and all(arm[k]==baseline[k]
                 for k in ('model','sample_size','carla_negative_frames','config_sha256','data_index_sha256')),
                 '绘图四权重架构或分母不一致')
-    hashes,aps=_metric_sources(directory,arm_scores)
+    hashes,aps=_metric_sources(directory,arm_scores,metric_directories)
     source=dict(phase=phase,score_sha256=hashlib.sha256(json.dumps(arm_scores,sort_keys=True,
                 ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')).hexdigest(),
                 original_metrics_sha256=hashes,prediction_sha256={n:arm_scores[n]['predictions_sha256'] for n in ARMS},
