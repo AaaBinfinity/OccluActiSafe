@@ -165,6 +165,13 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             forward_audit.attach(model, cfg['classes'], __version__)
             result['flops_status'] = 'not_profiled_under_forward_budget'
         e = cfg['evaluation']
+        vru_protocol = e.get('vru_observation')
+        if vru_protocol is not None:
+            from .detector_vru import PROTOCOL, observe_detections, timed_detector_call
+            if (vru_protocol != PROTOCOL or not retain_zero_area or operating_policy is not None
+                    or e['confidence_keep'] != .01 or e['confidence_operating'] != .25):
+                raise ValueError('大类输出要求同帧原始0.01候选、固定0.25工作点及完整退化框')
+            result['vru_protocol'] = PROTOCOL
         class_map = ({0:'pedestrian', 1:'cyclist', 2:'vehicle', 3:'cyclist', 5:'vehicle', 7:'vehicle'}
                      if stage == 'pretrained' else dict(enumerate(cfg['classes'])))
         detector = UltralyticsDetector(model=model, class_map=class_map, device=str(device), confidence=e['confidence_keep'],
@@ -200,9 +207,11 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
         for _ in range(e['warmup_frames']):
             if forward_audit is not None:
                 forward_audit.begin('warmup')
-            warm, _, _ = predict(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
+            warm, warm_raw, _ = predict(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
             if warm.status == 'error':
                 raise RuntimeError(warm.error_message)
+            if vru_protocol is not None:
+                observe_detections(warm_raw)
             if forward_audit is not None:
                 forward_audit.finish()
         torch.cuda.synchronize()
@@ -226,14 +235,22 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             torch.cuda.synchronize()
             if forward_audit is not None:
                 forward_audit.begin('model_val')
-            t0 = time.perf_counter()
-            det, scored, chosen = predict(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
-            torch.cuda.synchronize()
-            t1 = time.perf_counter()
+            if vru_protocol is None:
+                t0 = time.perf_counter()
+                det, scored, chosen = predict(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
+                torch.cuda.synchronize()
+                t1 = time.perf_counter()
+            else:
+                packet, observation, t0, t1, broad_ready = timed_detector_call(
+                    lambda: predict(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns),
+                    torch.cuda.synchronize)
+                det, scored, chosen = packet
             tracks = tracker.track(det, row['timestamp_s'])
             torch.cuda.synchronize()
             t2 = time.perf_counter()
             timing = dict(detector_ms=(t1-t0)*1000, detection_tracking_ms=(t2-t0)*1000, image_read_ms=io_ms)
+            if vru_protocol is not None:
+                timing.update(vru_end_to_end_ms=(broad_ready-t0)*1000, vru_mapping_ms=(broad_ready-t1)*1000)
             timings[row['domain']].append(timing)
             if det.status == 'error':
                 errors.append({'key': row['key'], 'error': det.error_message})
@@ -243,6 +260,8 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             record = dict(key=row['key'], domain=row['domain'], status='ok' if scored else det.status,
                           error=det.error_message, detections=[asdict(d) for d in scored],
                           tracks=[asdict(t) for t in tracks], **timing)
+            if vru_protocol is not None:
+                record['vru_observation'] = dict(source_id=result['weight_sha256']+'/'+row['key'], **observation)
             if chosen is None:
                 op = tuple(p for p in scored if p.score >= e['confidence_operating'])
                 overlay_kwargs = dict(confidence=e['confidence_operating'])
@@ -285,13 +304,16 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
                 raise ValueError('逐帧 NMS 调用数与预热及评分分母不同')
             backend_stack.close()
         domains = {}
+        latency_fields = ('detector_ms','detection_tracking_ms','image_read_ms')
+        if vru_protocol is not None:
+            latency_fields += ('vru_end_to_end_ms','vru_mapping_ms')
         for domain, frames in by_domain.items():
             domains[domain] = metric_summary(frames, e['confidence_operating'],
                                              operating_indices=chosen_by_domain.get(domain))
             domains[domain]['latency'] = {name: {'p50': float(np.percentile([r[name] for r in timings[domain]],50)),
                                                'p95': float(np.percentile([r[name] for r in timings[domain]],95)),
                                                'count': len(timings[domain]), 'unit': 'ms'}
-                                           for name in ('detector_ms','detection_tracking_ms','image_read_ms')}
+                                           for name in latency_fields}
         result.update(status='completed' if not errors else 'failed', finished_at=now(), errors=errors,
                       actual_frames=sum(len(f) for f in by_domain.values()), domains=domains,
                       peak_gpu_allocated_mib=torch.cuda.max_memory_allocated()/2**20,
