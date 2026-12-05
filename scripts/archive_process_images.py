@@ -173,6 +173,8 @@ def image_provenance(folder, artifacts_root):
             records = [(r[key], r[key + '_sha256']) for r in value]
         elif 'assets' in value:
             records = [(r['path'], r['sha256']) for r in value['assets']]
+        elif 'samples' in value:
+            records = [(r['path'], r['sha256']) for sample in value['samples'] for r in sample['files']]
         else:
             records = [(r.get('file', r.get('name')), r['sha256'])
                        for r in (value['outputs'] if 'outputs' in value else value['files'])]

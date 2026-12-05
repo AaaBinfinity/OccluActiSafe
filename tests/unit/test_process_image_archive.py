@@ -71,6 +71,10 @@ class ArchiveTests(unittest.TestCase):
             manifest = manifest.rename(root/'单目图表来源与哈希.json')
             _, proof = module.image_provenance(root, root)[image.name]
             self.assertEqual(proof['plot_manifest_original_path'], manifest.name)
+            manifest = manifest.rename(root/'车辆可能遮挡图表来源与哈希.json')
+            module.write(manifest, dict(samples=[dict(files=[dict(path=image.name, sha256=module.sha(image))])]))
+            checksum, proof = module.image_provenance(root, root)[image.name]
+            self.assertEqual((checksum, proof['plot_manifest_sha256']), (module.sha(image), module.sha(manifest)))
             image.unlink()
             with self.assertRaisesRegex(ValueError, '引用的文件缺失'):
                 module.image_provenance(root, root)
