@@ -160,7 +160,8 @@ def image_provenance(folder, artifacts_root):
     """从采集或绘图程序的原始清单获取图片身份与文件哈希，用于交叉核验。"""
     manifests = (('同步RGB与采集位姿.json', 'capture_rgb', 'rgb'),
                  ('独立逐帧足迹与可见像素.json', 'offline_instance', 'instance'),
-                 ('图表来源与哈希.json', 'figure', None), ('定位图来源与哈希.json', 'figure', None))
+                 ('图表来源与哈希.json', 'figure', None), ('定位图来源与哈希.json', 'figure', None),
+                 ('路面图来源与哈希.json', 'figure', None))
     images = {}
     for name, role, key in manifests:
         manifest = folder / name
@@ -170,6 +171,8 @@ def image_provenance(folder, artifacts_root):
         digest = sha(manifest)
         if key:
             records = [(r[key], r[key + '_sha256']) for r in value]
+        elif 'assets' in value:
+            records = [(r['path'], r['sha256']) for r in value['assets']]
         else:
             records = [(r.get('file', r.get('name')), r['sha256'])
                        for r in (value['outputs'] if 'outputs' in value else value['files'])]

@@ -58,6 +58,20 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '重复或互相包含'):
                 list(module.artifact_images(artifacts, [other.relative_to(artifacts), run.relative_to(artifacts)]))
 
+    def test_surface_figure_uses_the_frozen_asset_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root/'四路口点云路面实测支持范围.svg'
+            image.write_bytes(b'<svg/>')
+            manifest = root/'路面图来源与哈希.json'
+            module.write(manifest, dict(assets=[dict(path=image.name, sha256=module.sha(image))]))
+            checksum, proof = module.image_provenance(root, root)[image.name]
+            self.assertEqual(checksum, module.sha(image))
+            self.assertEqual(proof['plot_manifest_sha256'], module.sha(manifest))
+            image.unlink()
+            with self.assertRaisesRegex(ValueError, '引用的文件缺失'):
+                module.image_provenance(root, root)
+
     def test_frozen_rgb_cache_is_excluded_but_generated_graph_is_kept(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);node=root/'节点资料/N17_检测器比较/02_运行产物';raw=node/'冻结数据';raw.mkdir(parents=True)
