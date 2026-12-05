@@ -176,6 +176,20 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
         predicted, logits = archive["predictions"], archive["logits"]
     require(predicted.shape == (len(keys), 6, 50, 2) and logits.shape == (len(keys), 6), "正式模式/时域不符")
     values, weights = mode_metrics(predicted, logits, independent_truth)
+    origins = val.inputs(slice(None))["target_origin"]
+    def displacement_quantiles(path, mode_logit):
+        top = np.argmax(mode_logit, axis=1)
+        lengths = np.linalg.norm(path[np.arange(len(top)), top, -1] - origins, axis=-1)
+        return np.percentile(lengths,[25,50,75,95]).tolist()
+    prior_pred = n07 / f"seed_{seed}/validation_predictions.npz"
+    n07_files = read(n07 / "evidence_index.json")
+    require(file_sha(prior_pred) == n07_files[f"seed_{seed}/validation_predictions.npz"], "N07 对照导出 SHA 不一致")
+    with np.load(prior_pred, allow_pickle=False) as archive:
+        prior_displacements = displacement_quantiles(archive["predictions"],archive["logits"])
+    displacements = {"count":len(keys),"percentiles":[25,50,75,95],
+        "ground_truth_m":np.percentile(np.linalg.norm(independent_truth[:,-1]-origins,axis=-1),[25,50,75,95]).tolist(),
+        "hivt_top_mode_m":displacement_quantiles(predicted,logits),"n07_gru_top_mode_m":prior_displacements,
+        "n07_prediction_sha256":n07_files[f"seed_{seed}/validation_predictions.npz"]}
     rows = table(seed_dir / "per_agent_metrics.csv")
     require(len(rows) == len(keys) and [identity(r) for r in rows] == [identity(k) for k in keys],
             "验证逐对象顺序或四项身份不一致")
@@ -215,7 +229,8 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
     return {"seed": seed, "run": str(run), "best_epoch": int(best["epoch"]), "raw_sha256": verified,
             "updates": updates, "peak_reserved_bytes": result["peak_reserved_bytes"], "wall_seconds": result["wall_seconds"],
             "parameters": result["parameters"], "max_abs_difference_per_target_m": max_delta,
-            "metrics": {"overall": overall, "categories": groups}, "environment": contract["environment"],
+            "metrics": {"overall": overall, "categories": groups}, "endpoint_displacements":displacements,
+            "environment": contract["environment"],
             "contract": contract}, examples
 
 

@@ -96,6 +96,17 @@ def render_examples(root, summary, examples):
     miss.set(xlabel="种子", ylabel="漏预测率（%）")
     fig.suptitle("同一组 11,808 个真实验证目标，六模式预测")
     save(fig, "三个种子真实验证误差与漏预测率", "三种子独立结果核验.json")
+    fig, axes = plt.subplots(1,3,figsize=(12,4),sharey=True,layout="constrained")
+    for axis,seed in zip(axes,SEEDS):
+        record=summary["seeds"][str(seed)]["endpoint_displacements"]
+        for field,label,color in zip(("ground_truth_m","hivt_top_mode_m","n07_gru_top_mode_m"),
+                                     ("真实标签","HiVT","N07 GRU"),palette):
+            axis.plot(record["percentiles"],record[field],marker="o",color=color,label=label)
+        axis.set(xlabel="位移分位（%）",xticks=record["percentiles"],title=f"种子 {seed}")
+    axes[0].set_ylabel("距历史末点的五秒位移（米）")
+    axes[-1].legend()
+    fig.suptitle("同对象最高概率模式的五秒位移分布")
+    save(fig,"预测与真实五秒位移分布","三种子独立结果核验.json")
     return outputs
 
 
