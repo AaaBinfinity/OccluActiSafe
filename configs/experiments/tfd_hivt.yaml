@@ -1,0 +1,16 @@
+# 与 N07 逐目标窗口相同。正式运行之前先完成真实数据和官方来源预检。
+action: check
+dataset_root: H:/OccluActiSafeDataset
+cache: artifacts/节点资料/N20_官方HiVT基线/02_运行产物/n20_tfd_input_20261206_v1
+output: artifacts/节点资料/N20_官方HiVT基线/02_运行产物
+seeds: [17, 29, 43]
+epochs: 3
+batch_size: 64
+learning_rate: 0.0003
+weight_decay: 0.01
+gradient_clip: 1.0
+embed_dim: 64
+dropout: 0.1
+num_modes: 6
+historical_steps: 50
+future_steps: 50
