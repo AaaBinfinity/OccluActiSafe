@@ -45,7 +45,7 @@ def measure(xyxy, size, category, site, k, pose):
 
 
 def encode_target(box, k, camera_xyz):
-    """监督中的底面中心属于发布的 LiDAR 时刻。"""
+    """相机快门时刻标注的底面中心，已从发布的 LiDAR 坐标系转入光学系。"""
     x, y, z = camera_xyz
     if not np.isfinite(camera_xyz).all() or z <= 0:
         raise ValueError("undefined_forward_depth")

@@ -114,7 +114,7 @@ def score_frame(labels, projections, *, lidar_world, camera_xy, width, height):
 
 
 def score_published_frame(geometry, side, seq, fid, labels, projections, width, height):
-    """离线基准只用该帧发布的坐标变换。图像时刻姿态外推误差不能被两边相消。"""
+    """相机标签按快门时刻标注。此历史基准用同帧发布的 LiDAR 世界位姿近似。"""
     _, _, published_camera, published_lidar = geometry.camera(side,seq,fid)
     return score_frame(labels,projections,lidar_world=published_lidar,camera_xy=published_camera[:2,3],
                        width=width,height=height)
