@@ -23,7 +23,7 @@ class JointImageTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.node = self.root / "project" / "artifacts" / "节点资料" / "N17_检测器比较"
         self.node.mkdir(parents=True)
         self.w = self.root / "best.pt"
@@ -203,7 +203,7 @@ class JointImageTest(unittest.TestCase):
             patch.object(app, "UltralyticsDetector") as called,
         ):
             with self.assertRaisesRegex(ValueError, "未共同通过"):
-                app.run()
+                app.run(output=Path("新推理"))
             called.assert_not_called()
 
     def test_normal_entry_outputs_two_views_and_one_actual_count(self):
@@ -242,7 +242,8 @@ class JointImageTest(unittest.TestCase):
                 },
             ),
         ):
-            f = app.run()
+            output = Path("新推理")
+            f = app.run(output=output)
             r = json.loads(f.read_text(encoding="utf8"))
             adapter.detect_for_scoring.assert_called_once()
             guard.verify_complete.assert_called_once()
@@ -257,9 +258,89 @@ class JointImageTest(unittest.TestCase):
             for name, h in r["images_sha256"].items():
                 self.assertEqual(app.sha256(f.parent / name), h)
             with self.assertRaises(FileExistsError):
-                app.run()
+                app.run(output=output)
             with self.assertRaisesRegex(ValueError, "独立目录"):
                 app.run(output=self.root / "outside")
+
+    def delivered_fixture(self):
+        study = self.node / "02_运行产物" / app.site.STUDY
+        target = study / "单图示例/seed_17_登记开发样例"
+        target.mkdir(parents=True)
+        joint = study / "joint_vru_evaluation"
+        inputs = {"weight": self.w, "index": self.index, "source_image": self.image}
+        result = self.fixture_proof()
+        result.update(
+            development_key=app.DEFAULT_KEY,
+            input_file=str(self.image),
+            weights=str(self.w),
+            image_sha256=app.sha256(self.image),
+        )
+        group = dict(selected_group=result["selected_group"], weights=self.report["weights"])
+        selection = joint / "开发选组.json"
+        app.write_json(selection, group)
+        inputs["selection"] = selection
+        result["selection_sha256"] = app.sha256(selection)
+        for phase, field, value in (
+            ("confirm", "confirmation_sha256", {"qualification": self.report["qualification"]}),
+            ("v1", "v1_sha256", {"eligible": False}),
+        ):
+            path = joint / "selected" / phase / "阶段结果.json"
+            app.write_json(path, dict(**group, selection_sha256=result["selection_sha256"], **value))
+            inputs[phase] = path
+            result[field] = app.sha256(path)
+        guard = app.SingleForward(target / "实际前向计数.json")
+        guard.counts["model_val"] = 1
+        guard.verify_complete()
+        result["actual_forward"] = guard.report()
+        inputs["ledger"] = guard.state_path
+        result["images_sha256"] = {}
+        for name in ("原始细类检测图.png", "确认用途检测图.png"):
+            path = target / name
+            path.write_bytes(self.image.read_bytes())
+            inputs[name] = path
+            result["images_sha256"][name] = app.sha256(path)
+        inputs["result"] = target / "单图检测结果.json"
+        app.write_json(inputs["result"], result)
+        self.enterContext(patch.object(app, "DEFAULT_RESULT_SHA256", app.sha256(inputs["result"])))
+        self.enterContext(patch.object(app, "DEFAULT_FORWARD_SHA256", app.sha256(inputs["ledger"])))
+        self.enterContext(patch.object(app.site.ev, "ROOT", self.node))
+        return inputs
+
+    def test_default_reads_delivered_example_without_lock_or_detector(self):
+        files = self.delivered_fixture()
+        hashes = {name: app.sha256(path) for name, path in files.items()}
+        with (
+            patch.object(app.site.ev, "execution_lock", side_effect=AssertionError("取得了GPU锁")),
+            patch.object(app, "verified_model", side_effect=AssertionError("尝试新推理")),
+            patch.object(app, "write_json", side_effect=AssertionError("尝试改写证据")),
+        ):
+            self.assertEqual(app.run(), files["result"].resolve())
+            self.assertEqual(app.run(), files["result"].resolve())
+        self.assertEqual(hashes, {name: app.sha256(path) for name, path in files.items()})
+
+    def test_default_rejects_changes_to_each_evidence_file(self):
+        files = self.delivered_fixture()
+        with patch.object(app.site.ev, "execution_lock", side_effect=AssertionError("取得了GPU锁")):
+            for name, path in files.items():
+                with self.subTest(file=name):
+                    original = path.read_bytes()
+                    changed = original + b" "
+                    path.write_bytes(changed)
+                    with self.assertRaises(ValueError):
+                        app.run()
+                    self.assertEqual(path.read_bytes(), changed)
+                    path.write_bytes(original)
+
+    def test_default_rejects_incomplete_or_missing_delivery(self):
+        with patch.object(app.site.ev, "ROOT", self.node):
+            with self.assertRaisesRegex(ValueError, "缺失"):
+                app.run()
+            self.assertEqual(list(self.node.iterdir()), [])
+        files = self.delivered_fixture()
+        files["ledger"].unlink()
+        with self.assertRaises(FileNotFoundError):
+            app.run()
+        self.assertFalse(files["ledger"].exists())
 
 
 if __name__ == "__main__":

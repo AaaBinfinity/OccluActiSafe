@@ -1,4 +1,4 @@
-"""N17 研究单图检测。默认对冻结开发集首帧使用经联合确认的种子17权重。"""
+"""N17 研究单图检测。默认复核并返回已交付的种子17开发样例。指定新输出目录或个人图片可运行检测。"""
 
 import argparse
 from dataclasses import asdict
@@ -26,6 +26,9 @@ from occluactisafe.perception.nms_backend import locked_nms_backend
 from occluactisafe.perception.types import TrackNamespace, ZeroAreaPrediction
 
 DEFAULT_KEY = "spd_infrastructure-side_0004_001124"
+# 已交付 seed17 单图。结果 JSON 同时签定原始输入、权重、三份阶段证据和两张 PNG。
+DEFAULT_RESULT_SHA256 = "d2ceb2fa3a3350ebe1cb335d8c06ab07d05ea935f6f984edc1cef22183de3440"
+DEFAULT_FORWARD_SHA256 = "d6163001b04ebf7ad852c09f57f5b73d3f13f708f44ff4d9803269721a12b03a"
 SCOPE = {"ALL": "全部标注尺度", ">32": "真实框最长边大于32像素", ">96": "真实框最长边大于96像素"}
 LABEL = {
     "vehicle": "车辆",
@@ -184,6 +187,62 @@ def input_image(node, supplied, proof):
     raise ValueError("项目数据只接受已登记的SPD开发图")
 
 
+def verified_default_example(node):
+    """从交付哈希查回实际帧、选组、模型、资格和两幅图。此路径只有文件读取。"""
+    study = node / "02_运行产物" / site.STUDY
+    target = study / "单图示例/seed_17_登记开发样例"
+    result_path = target / "单图检测结果.json"
+    require(
+        result_path.is_file() and not (target / "单图执行失败.json").exists(),
+        "默认单图示例缺失或未完成",
+    )
+    result = site.read_confirmed(result_path, DEFAULT_RESULT_SHA256)
+    require(
+        result["seed"] == 17 and result["development_key"] == DEFAULT_KEY, "登记示例种子或开发帧不同"
+    )
+
+    joint = study / "joint_vru_evaluation"
+    selection = site.read_confirmed(joint / "开发选组.json", result["selection_sha256"])
+    confirm = site.read_confirmed(
+        joint / "selected/confirm/阶段结果.json", result["confirmation_sha256"]
+    )
+    v1 = site.read_confirmed(joint / "selected/v1/阶段结果.json", result["v1_sha256"])
+    require(
+        selection["selected_group"]
+        == confirm["selected_group"]
+        == v1["selected_group"]
+        == result["selected_group"]
+        and confirm["selection_sha256"] == v1["selection_sha256"] == result["selection_sha256"]
+        and selection["weights"] == confirm["weights"] == v1["weights"]
+        and selection["weights"]["seed_17"] == result["weight_sha256"]
+        and qualify(confirm["qualification"]) == result["qualified_outputs"]
+        and v1["eligible"] is result["original_v1_eligible"],
+        "登记示例与开发选组、联合确认或原 V1 证据不一致",
+    )
+    require(sha256(Path(result["weights"])) == result["weight_sha256"], "登记示例权重实物 SHA 不符")
+    image, key, registered = input_image(node, None, result)
+    require(
+        key == DEFAULT_KEY
+        and image == Path(result["input_file"]).resolve()
+        and sha256(image) == registered == result["image_sha256"],
+        "登记开发原图或来源 SHA 不符",
+    )
+    ledger = site.read_confirmed(target / "实际前向计数.json", DEFAULT_FORWARD_SHA256)
+    require(
+        ledger == result["actual_forward"]
+        and ledger["observed_forward_starts"] == {"warmup": 0, "model_val": 1}
+        and ledger["maximum_forward_starts"] == 1
+        and ledger["warmup_frames_requested"] == 0
+        and ledger["pending_phase"] is None,
+        "登记示例前向账本与一次单图执行记录不一致",
+    )
+    images = result["images_sha256"]
+    require(set(images) == {"原始细类检测图.png", "确认用途检测图.png"}, "登记示例须包含两张交付图")
+    for name, expected_sha in images.items():
+        require(sha256(target / name) == expected_sha, "登记示例图片 SHA 不符：" + name)
+    return result_path
+
+
 class SingleForward(ForwardBudget):
     def __init__(self, path):
         super().__init__(1280, path, scored_frames=1)
@@ -296,6 +355,8 @@ def render(rgb, rows, obs, q, dest):
 
 def run(seed=17, supplied=None, output=None):
     node = site.ev.ROOT.resolve()
+    if seed == 17 and supplied is None and output is None:
+        return verified_default_example(node)
     weight, proof = verified_model(node, seed)
     image, key, registered = input_image(node, supplied, proof)
     content = image.read_bytes()
