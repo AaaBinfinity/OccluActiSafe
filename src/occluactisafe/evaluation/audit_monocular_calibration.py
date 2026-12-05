@@ -58,10 +58,32 @@ def _validate_error(ref, key):
     _check(error, math.dist(pred_xy, true_xy), f"{key} 米制欧氏误差")
 
 
+def _coverage_comparison(paired):
+    groups = defaultdict(list)
+    for arms in paired.values():
+        band, baseline = arms["baseline"]
+        _, monocular = arms["monocular"]
+        if baseline is not None and monocular is not None:
+            groups[band, "common_baseline"].append(baseline)
+            groups[band, "common_monocular"].append(monocular)
+        elif baseline is not None:
+            groups[band, "baseline_only"].append(baseline)
+        elif monocular is not None:
+            groups[band, "monocular_only"].append(monocular)
+    result = {}
+    for band in BANDS:
+        result[band] = {}
+        for group in ("common_baseline", "common_monocular", "baseline_only", "monocular_only"):
+            errors = sorted(groups[band, group])
+            result[band][group] = dict(valid_count=len(errors), p95_m=_quantile(errors, .95))
+    return result
+
+
 def _audit_fold(path, reported):
     errors = defaultdict(list)
     counts, matches = Counter(), Counter()
     identities = {arm: {} for arm in ARMS}
+    paired = defaultdict(dict)
     sequences = set()
     with path.open(encoding="utf-8") as stream:
         for line in stream:
@@ -85,6 +107,10 @@ def _audit_fold(path, reported):
                 _validate_error(ref, key)
                 if ref["error_m"] is not None:
                     errors[arm, band].append(ref["error_m"])
+                instance = paired[key, ref["camera_token"]]
+                if arm in instance:
+                    raise ValueError(f"同一帧重复标注 token：{key}/{ref['camera_token']}")
+                instance[arm] = (band, ref["error_m"])
                 # 两种方法必须使用同一批物理参考和同一组像素匹配。
                 refs.append(json.dumps({k: ref[k] for k in (*GROUND_FIELDS, "track_id")}, sort_keys=True))
             identities[arm][key] = (sorted(refs), sorted(row["extras"]), row["out_of_scope"])
@@ -102,7 +128,7 @@ def _audit_fold(path, reported):
                 _check(reported[arm]["by_distance"][band][name], value, f"{path.name}/{arm}/{band}/{name}")
             result[arm][band] = computed
     return dict(frames_per_arm=len(identities["baseline"]), sequences=sorted(sequences),
-                raw_sha256=digest(path), by_arm=result)
+                raw_sha256=digest(path), by_arm=result, paired_coverage_by_distance=_coverage_comparison(paired))
 
 
 def _resolve(root, manifest, value):

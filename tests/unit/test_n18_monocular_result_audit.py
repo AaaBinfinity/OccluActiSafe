@@ -5,7 +5,9 @@ import unittest
 
 from PIL import Image
 
-from occluactisafe.evaluation.audit_monocular_calibration import ARMS, RAW, TABLE, audit, digest
+from occluactisafe.evaluation.audit_monocular_calibration import (
+    ARMS, RAW, TABLE, _coverage_comparison, audit, digest,
+)
 
 
 def write_json(path, obj):
@@ -84,3 +86,14 @@ class MonocularResultAuditTests(unittest.TestCase):
         path.write_bytes(path.read_bytes() + b"edit")
         with self.assertRaisesRegex(ValueError, "SHA"):
             audit(self.root)
+
+    def test_pairing_distinguishes_better_estimates_from_new_valid_targets(self):
+        paired = {}
+        for index, (before, after) in enumerate([(10., 3.), (None, .2), (None, None), (5., None)]):
+            paired[("same_frame", str(index))] = {
+                "baseline": ("0_20", before), "monocular": ("0_20", after),
+            }
+        groups = _coverage_comparison(paired)["0_20"]
+        for name, p95 in [("common_baseline", 10.), ("common_monocular", 3.),
+                          ("baseline_only", 5.), ("monocular_only", .2)]:
+            self.assertEqual(groups[name], {"valid_count": 1, "p95_m": p95})
