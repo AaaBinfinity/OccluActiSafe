@@ -83,9 +83,15 @@ def audit(cache, out):
         ax.plot(*np.array(row["supervision_xy_m"]).T, "--", color="#b65422", label="离线未来标签")
         ax.scatter(0, 0, c="#005a8e", s=26)
         ax.autoscale()
+        # 两个方向按同一米制比例展示，狭长直道也保留可读的等宽画框。
+        xlim, ylim = ax.get_xlim(), ax.get_ylim()
+        half = max(xlim[1] - xlim[0], ylim[1] - ylim[0], 4.) * .5
+        xm, ym = np.mean(xlim), np.mean(ylim)
+        ax.set_xlim(xm - half, xm + half)
+        ax.set_ylim(ym - half, ym + half)
         ax.set(aspect="equal", title=f"{label}首个冻结目标 {row['key']['track_id']}",
                xlabel="目标局部横坐标（米）", ylabel="目标局部纵坐标（米）")
-        ax.legend(fontsize=8)
+        ax.legend(loc="upper right", fontsize=8)
     outputs = []
     def save(name):
         for ext in ("png", "svg"):
@@ -116,6 +122,6 @@ if __name__ == "__main__":
         "OCCLUACTISAFE_DATASET_ROOT", "H:/OccluActiSafeDataset")))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=default_cache)
-    parser.add_argument("--output", type=Path, default=default_cache.parents[1] / "03_验收证据/n20_tfd_data_20261206_v1")
+    parser.add_argument("--output", type=Path, default=default_cache.parents[1] / "03_验收证据/n20_tfd_data_20261206_v2")
     args = parser.parse_args()
     audit(args.cache, args.output)
