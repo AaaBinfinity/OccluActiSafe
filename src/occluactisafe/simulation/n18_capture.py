@@ -1,0 +1,195 @@
+"""采集 Town05_Opt 开发 RGB/采集时光学位姿，实例掩码与同步 actor 足迹单独封存。"""
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+from occluactisafe.data.adapters.carla import extract_visible_instances
+from .n14_images import save_rgb_frame
+from .runner import SynchronousRunner
+from .sensors import FrameBuffer
+
+MAP = "Town05_Opt"
+WIDTH, HEIGHT = 1920, 1080
+K = [[960., 0., 960.], [0., 960., 540.], [0., 0., 1.]]
+SCENES = (("近车远行人", 14., 30.), ("远车近行人", 30., 14.))
+FRAMES = 8
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
+
+
+def optical_metadata(image, snapshot):
+    if image.frame != snapshot.frame or abs(image.timestamp - snapshot.timestamp.elapsed_seconds) > 1e-5:
+        raise ValueError("图像与 CARLA 快照不在同一采集时刻")
+    return {"frame": image.frame, "capture_s": image.timestamp, "width": image.width, "height": image.height,
+            "K": K, "source": "carla.SensorData.transform", "camera_to_carla_world": image.transform.get_matrix()}
+
+
+def footprint(carla, actor, snapshot):
+    member = snapshot.find(actor.id)
+    if member is None:
+        raise ValueError("采集快照缺目标")
+    pose = member.get_transform()
+    box = actor.bounding_box
+    local = carla.Transform(box.location, box.rotation)
+    points = []
+    for sx, sy in ((-1,-1),(1,-1),(1,1),(-1,1)):
+        point = carla.Location(x=sx*box.extent.x, y=sy*box.extent.y, z=-box.extent.z)
+        p = pose.transform(local.transform(point))
+        points.append([p.x, -p.y, p.z])
+    return {"corners_project_xyz_m": points, "center_project_xyz_m": np.mean(points, axis=0).tolist()}
+
+
+def straight_route(road):
+    """出生点按地图位置固定排序，只按道路几何筛选不经过交叉口的近直线路段。"""
+    spawns = sorted(road.get_spawn_points(), key=lambda t:(t.location.x,t.location.y,t.location.z))
+    for spawn in spawns:
+        start = road.get_waypoint(spawn.location)
+        if start.is_junction:
+            continue
+        route = {0.:start}
+        for distance in (8.,14.,22.,30.,38.):
+            options = start.next(distance)
+            if len(options) != 1 or options[0].is_junction:
+                break
+            wp = options[0]
+            heading = (wp.transform.rotation.yaw-start.transform.rotation.yaw+180.)%360.-180.
+            if (abs(heading) > 4. or wp.road_id != start.road_id or wp.lane_id != start.lane_id
+                    or abs(wp.transform.location.z-start.transform.location.z) > .5):
+                break
+            route[distance] = wp
+        if 38. in route:
+            return spawn, route
+    raise RuntimeError("开发地图未找到满足事前几何条件的路段")
+
+
+def _scene(carla, world, client, port, root, name, car_distance, person_distance):
+    base = root/name
+    online, truth = base/"观测输入", base/"离线真值"
+    online.mkdir(parents=True)
+    truth.mkdir()
+    episode = root.name + "-" + name
+    def reconnect(timeout):
+        c = carla.Client("127.0.0.1", port)
+        c.set_timeout(timeout)
+        return c
+    def transform(wp, lateral, up):
+        pose = wp.transform
+        loc = pose.location + pose.get_right_vector()*lateral
+        loc.z += up
+        return carla.Transform(loc, pose.rotation)
+    with ExitStack() as stack:
+        runner = stack.enter_context(SynchronousRunner(world, run_id=episode, episode_id=episode,
+            generation=0, clock_domain=episode, cleanup_path=base/"清理报告.json", reconnect=reconnect,
+            destroy_command=carla.command.DestroyActor, prepare_cleanup=client.set_timeout))
+        def spawn(model, pose, *, parent=None, attributes=None):
+            bp = world.get_blueprint_library().find(model)
+            for key,value in {"role_name":"oas:"+episode, **(attributes or {})}.items():
+                bp.set_attribute(key,str(value))
+            actor = world.spawn_actor(bp, pose, attach_to=parent)
+            runner.register_owned(actor)
+            return actor
+        road = world.get_map()
+        ego_pose, route = straight_route(road)
+        ego = spawn("vehicle.audi.a2", ego_pose)
+        car = spawn("vehicle.audi.a2", transform(route[car_distance],0.,.35))
+        person = spawn("walker.pedestrian.0001",transform(route[person_distance],-2.8,1.))
+        car.apply_control(carla.VehicleControl(brake=1.))
+        ego.apply_control(carla.VehicleControl(brake=1.))
+        catalogs = [{"actor_id":actor.id,"track_id":str(actor.id),"category":category,"blueprint_id":actor.type_id}
+                    for actor,category in ((car,"vehicle"),(person,"pedestrian"))]
+        base_wp = route[0.]
+        roadside = transform(base_wp, 4.5, 4.5)
+        roadside.rotation = carla.Rotation(yaw=base_wp.transform.rotation.yaw-10.,pitch=-10.)
+        views = {"车端":(carla.Transform(carla.Location(x=1.5,z=1.6)),ego),
+                 "路侧":(roadside,None)}
+        buffers = {}
+        for side,(pose,parent) in views.items():
+            for channel,model in (("rgb","sensor.camera.rgb"),("mask","sensor.camera.instance_segmentation")):
+                buffer = FrameBuffer(capacity=12)
+                buffers[side,channel] = buffer
+                stack.callback(buffer.close)
+                sensor = spawn(model,pose,parent=parent,attributes={"image_size_x":WIDTH,"image_size_y":HEIGHT,
+                               "fov":90,"sensor_tick":.05})
+                sensor.listen(lambda image,b=buffer:b.put(image.frame,image))
+        for _ in range(16):
+            world.tick()
+        # 地图采样在观测前构建。局部路段的几何只按地图与预登记传感器视域截取。
+        controls = []
+        for wp in road.generate_waypoints(1.):
+            if (wp.road_id != base_wp.road_id or wp.lane_type != carla.LaneType.Driving
+                    or wp.transform.location.distance(base_wp.transform.location) > 55.):
+                continue
+            for lateral in (-.45,0.,.45):
+                p = wp.transform.location + wp.transform.get_right_vector()*(lateral*wp.lane_width)
+                controls.append([p.x,-p.y,p.z])
+        write_json(online/"本地道路静态标定点.json",controls)
+        rgb_index, truth_index = [], []
+        ego.apply_control(carla.VehicleControl(throttle=.26))
+        for i in range(FRAMES):
+            world.tick()
+            fid = world.tick()
+            snap = world.get_snapshot()
+            if snap.frame != fid:
+                raise RuntimeError("服务端同步帧变更")
+            footprints = {str(actor.id):footprint(carla,actor,snap) for actor in (car,person)}
+            for side in views:
+                items = [buffers[side,key].get(fid,5.) for key in ("rgb","mask")]
+                if not all(item["valid"] for item in items):
+                    raise RuntimeError("RGB/掩码同步帧缺失")
+                rgb, mask = (item["value"] for item in items)
+                sample = optical_metadata(rgb,snap)
+                mask_meta = optical_metadata(mask,snap)
+                if not np.allclose(sample["camera_to_carla_world"],mask_meta["camera_to_carla_world"],atol=1e-6,rtol=0):
+                    raise RuntimeError("RGB和实例相机采集位姿不一致")
+                stem = f"{side}_第{i+1:02}帧"
+                rgb_file, mask_file = online/(stem+"_原图.png"), truth/(stem+"_实例.png")
+                rgb_sha = save_rgb_frame(rgb,rgb_file)["sha256"]
+                mask_sha = save_rgb_frame(mask,mask_file)["sha256"]
+                raw = np.frombuffer(mask.raw_data,np.uint8).reshape(HEIGHT,WIDTH,4)
+                label = extract_visible_instances(raw[:,:,:3][:,:,::-1],catalogs,frame_id=fid,episode_id=episode,
+                                source_time_s=rgb.timestamp,rgb_path=rgb_file.name,instance_path=mask_file.name)
+                rgb_index.append(dict(side=side,rgb=rgb_file.name,rgb_sha256=rgb_sha,**sample))
+                truth_index.append(dict(side=side,frame=fid,capture_s=mask.timestamp,
+                    instance=mask_file.name,instance_sha256=mask_sha,labels=label["labels"],
+                    hidden=label["hidden_actor_review"],footprints=footprints))
+        write_json(online/"同步RGB与采集位姿.json",rgb_index)
+        write_json(truth/"独立逐帧足迹与可见像素.json",truth_index)
+    return {"scene":name,"episode_id":episode,"view_frames":len(rgb_index),
+            "target_setup_m":{"vehicle":car_distance,"pedestrian":person_distance}}
+
+
+def capture(port, root):
+    import carla
+    client = carla.Client("127.0.0.1",port)
+    client.set_timeout(45.)
+    if client.get_server_version() != "0.9.16" or client.get_client_version() != "0.9.16":
+        raise RuntimeError("附加采集要求本机 CARLA 0.9.16")
+    world = client.get_world()
+    if world.get_map().name.rsplit("/",1)[-1] != MAP:
+        world = client.load_world(MAP)
+    if world.get_map().name.rsplit("/",1)[-1] != MAP:
+        raise RuntimeError("开发地图未加载")
+    original = world.get_weather()
+    proof = {"map":MAP,"role":"model_val","opendrive_sha256":hashlib.sha256(
+             world.get_map().to_opendrive().encode()).hexdigest(),"scenes":[],"version":"0.9.16"}
+    try:
+        world.set_weather(carla.WeatherParameters.CloudyNoon)
+        for scene in SCENES:
+            client.set_timeout(45.)
+            proof["scenes"].append(_scene(carla, world, client, port, root, *scene))
+        proof["status"] = "completed"
+    except BaseException as error:
+        proof.update(status="failed",reason=repr(error))
+        raise
+    finally:
+        try:
+            client.set_timeout(2.)
+            world.set_weather(original)
+            proof["weather_restored"] = True
+        finally:
+            write_json(root/"开发地图补采清单.json",proof)
