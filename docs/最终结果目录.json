@@ -662,6 +662,36 @@
       "legacy_directory": "last_n17_local_yolov8x_seed43_fe409b8e4e374bf882ae2274db982023",
       "evidence_file": "本机训练任务.json",
       "evidence_sha256": "305becfa92425560e21460eee425248836414e395cc38c01295c95da70ef4e48"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLO11x seed17 本机五轮固定预算训练、双权重与中文图集",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_local_yolo11x_seed17_b3833f1523a2446da87d0323d6a3f230",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolo11x_seed17_b3833f1523a2446da87d0323d6a3f230",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolo11x_seed17_b3833f1523a2446da87d0323d6a3f230",
+      "legacy_directory": "last_n17_local_yolo11x_seed17_b3833f1523a2446da87d0323d6a3f230",
+      "evidence_file": "本机训练任务.json",
+      "evidence_sha256": "ae2d388e864cba4d84260043214a18911c0dd8d75699f1eebf80923765892c4b"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLO11x seed29 本机五轮固定预算训练、双权重与中文图集",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_local_yolo11x_seed29_d29e58a9529a48ee824f4b1ef1585114",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolo11x_seed29_d29e58a9529a48ee824f4b1ef1585114",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolo11x_seed29_d29e58a9529a48ee824f4b1ef1585114",
+      "legacy_directory": "last_n17_local_yolo11x_seed29_d29e58a9529a48ee824f4b1ef1585114",
+      "evidence_file": "本机训练任务.json",
+      "evidence_sha256": "fe219b67f68c53787a2e3b9c068b86f1cf05c7c47172a93edb78a2f836bac980"
+    },
+    {
+      "node": "N17",
+      "purpose": "YOLO11x seed43 本机五轮固定预算训练、双权重与中文图集",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_local_yolo11x_seed43_f3b915c7f7144553bcea266748ef043d",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolo11x_seed43_f3b915c7f7144553bcea266748ef043d",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_local_yolo11x_seed43_f3b915c7f7144553bcea266748ef043d",
+      "legacy_directory": "last_n17_local_yolo11x_seed43_f3b915c7f7144553bcea266748ef043d",
+      "evidence_file": "本机训练任务.json",
+      "evidence_sha256": "2c0154f172f0113f0ebff7e41dd7b17750f8a24808736a46e9d537d9092a4fe5"
     }
   ],
   "retired_entries": [
