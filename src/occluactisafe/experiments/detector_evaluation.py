@@ -96,7 +96,7 @@ def metric_summary(frames, operating_confidence):
     return point
 
 
-def overlay(rgb, row, detections, directory, index):
+def overlay(rgb, row, detections, directory, index, confidence=.25):
     from PIL import Image, ImageDraw, ImageFont
     image = Image.fromarray(rgb)
     draw = ImageDraw.Draw(image)
@@ -105,11 +105,11 @@ def overlay(rgb, row, detections, directory, index):
     for gt in row['gt']:
         draw.rectangle(gt['xyxy'], outline=(255,90,90), width=2)
     for pred in detections:
-        if pred.score >= .25:
+        if pred.score >= confidence:
             draw.rectangle(pred.xyxy, outline=(0,255,120), width=2)
     draw.rectangle((5,5,1100,85), fill='black')
-    draw.text((12,10), f"真实检测结果 | 红色GT，绿色预测(score≥0.25) | {row['domain']} {row['camera_side']}", font=font, fill='white')
-    draw.text((12,45), f"帧 {row['frame_id']} | GT={len(row['gt'])} 预测={sum(d.score >= .25 for d in detections)}", font=font, fill='white')
+    draw.text((12,10), f"真实检测结果 | 红色GT，绿色预测(score≥{confidence:g}) | {row['domain']} {row['camera_side']}", font=font, fill='white')
+    draw.text((12,45), f"帧 {row['frame_id']} | GT={len(row['gt'])} 预测={sum(d.score >= confidence for d in detections)}", font=font, fill='white')
     image.save(directory/f'检测叠加_{row["domain"]}_{index:04d}.png')
 
 
@@ -211,11 +211,11 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
                     raise RuntimeError(det.error_message)
                 forward_audit.finish()
             if visualized[(row['domain'],row['camera_side'])] < 2:
-                overlay(rgb, row, det.items, root, index)
+                overlay(rgb, row, det.items, root, index, e['confidence_operating'])
                 visualized[(row['domain'],row['camera_side'])] += 1
             _, missed, _ = _match(frame.ground_truth, tuple(p for p in det.items if p.score >= e['confidence_operating']), .5)
             if missed and visualized[(row['domain'],'failure')] < 2:
-                overlay(rgb, row, det.items, root, index)
+                overlay(rgb, row, det.items, root, index, e['confidence_operating'])
                 append_json(root/'漏检样例索引.jsonl', {'key':row['key'], 'gt_count':len(row['gt']),
                             'false_negative_count':len(missed), 'image_sha256':row['image_sha256'],
                             'file':f'检测叠加_{row["domain"]}_{index:04d}.png'})

@@ -91,8 +91,11 @@ def prepare(node, snapshot=None, weights=None, base=DEFAULT_CONFIG, font=None):
 
 class ForwardBudget:
     """在实际预测后端计数，在模型执行前拒绝额外前向。持久回执在计时段外写。"""
-    def __init__(self, size, state_path):
+    def __init__(self, size, state_path, *, scored_frames=None, official_coco=False):
+        require(scored_frames is None or (type(scored_frames) is int and scored_frames > 0), '评分帧分母必须为正整数')
         self.size = size
+        self._scored_frames = scored_frames
+        self.official_coco = official_coco
         self.state_path = Path(state_path)
         self.counts = {'warmup':0, 'model_val':0}
         self.phase = None
@@ -103,9 +106,19 @@ class ForwardBudget:
         self.warmup_complete = False
         self.last_saved = 0
 
+    @property
+    def scored_frames(self):
+        return SCORED if self._scored_frames is None else self._scored_frames
+
     def attach(self, model, classes, version):
         require(version == '8.4.197', '后端版本变化，须先复核隐式预热与hook路径')
-        require(getattr(model.model, 'names', None) == dict(enumerate(classes)), '微调类别名字与统一契约不同')
+        names = getattr(model.model, 'names', None)
+        if self.official_coco:
+            expected = {0:'person', 1:'bicycle', 2:'car', 3:'motorcycle', 5:'bus', 7:'truck'}
+            require(isinstance(names, dict) and len(names) == 80 and
+                    all(names.get(i) == name for i, name in expected.items()), '官方 COCO 类别映射不同')
+        else:
+            require(names == dict(enumerate(classes)), '微调类别名字与统一契约不同')
         # 此闭包随PyTorch模型deepcopy保持身份。在预测器setup、融合、算力分析中意外
         # 对源码模型或任何副本做前向时，尚无已绑定后端，必须在计算前拒绝。
         def guard_setup_forward(module, inputs):
@@ -129,7 +142,7 @@ class ForwardBudget:
     def begin(self, phase):
         require(phase in self.counts and self.phase is None, '推理调用重叠或阶段不明')
         require(self.warmup_complete == (phase == 'model_val'), '预热和评分顺序错误')
-        limit = WARM if phase == 'warmup' else SCORED
+        limit = WARM if phase == 'warmup' else self.scored_frames
         require(self.counts[phase] < limit, '分配给当前阶段的前向预算已用完')
         self.phase, self.started_call = phase, False
 
@@ -155,13 +168,13 @@ class ForwardBudget:
         self.save()
 
     def verify_complete(self):
-        require(self.phase is None and self.counts == {'warmup':WARM, 'model_val':SCORED}, '实际评分前向分母不符')
+        require(self.phase is None and self.counts == {'warmup':WARM, 'model_val':self.scored_frames}, '实际评分前向分母不符')
         self.save()
 
     def report(self):
         return dict(imgsz=self.size, observed_forward_starts=self.counts.copy(), pending_phase=self.phase,
                     warmup_complete=self.warmup_complete,
-                    batch=1, precision='FP32', gpu=0, maximum_forward_starts=WARM+SCORED,
+                    batch=1, precision='FP32', gpu=0, maximum_forward_starts=WARM+self.scored_frames,
                     source='PyTorch实际后端顶层网络forward_pre_hook，含开始后失败的调用',
                     implicit_backend_warmup_disabled=True, flops_profile=False,
                     hard_kill_may_leave_unflushed_starts_maximum=100)
