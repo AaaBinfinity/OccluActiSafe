@@ -1,0 +1,2 @@
+# SPD 单目尺度开发对照，依赖项目现有 NumPy、SciPy 和 Matplotlib。
+scikit-learn==1.9.1
