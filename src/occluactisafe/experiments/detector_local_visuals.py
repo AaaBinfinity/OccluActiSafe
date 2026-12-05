@@ -239,7 +239,10 @@ def comprehensive_plots(directory, points_per_page=20000):
         if rows:
             fig,axes=plt.subplots(2,1,figsize=(11,7))
             for key in ('fitness','best_fitness'):axes[0].plot([r['epoch'] for r in rows],[r[key] for r in rows],label=key)
-            axes[0].legend();axes[0].set(ylabel='原生fitness')
+            if 'q' in rows[0]:
+                axes[0].plot([r['epoch'] for r in rows],[r['anchor_q'] for r in rows],label='耐心锚点 Q')
+                axes[0].axhline(rows[0]['baseline_q'],linestyle='--',label='五轮最佳权重复验 Q')
+            axes[0].legend();axes[0].set(ylabel='开发综合质量 Q' if 'q' in rows[0] else '原生fitness')
             axes[1].plot([r['epoch'] for r in rows],[r['epochs_without_improvement'] for r in rows]);axes[1].axhline(rows[-1]['patience'],color='red',label='patience')
             axes[1].set(xlabel='epoch',ylabel='连续未改善轮数');axes[1].legend();save_figure(fig,directory/'早停依据与最佳指标',figures);plt.close(fig)
     best=directory/'逐轮验证原值/最佳权重验证.json'

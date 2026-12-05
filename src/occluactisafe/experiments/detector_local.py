@@ -261,11 +261,16 @@ def audit_local_batches(training,expected,actual_epochs,batch,amp):
 
 def audit_local_training(cfg,training):
     from .detector_data import load_index
-    from .detector_local_visuals import read_json_local
     training=Path(training);rows,_=load_index(cfg)
     expected=Counter(str(Path(r['image']).resolve()) for r in rows if r['role']=='train')
     trace=[json.loads(s) for s in (training/'早停判定.jsonl').read_text(encoding='utf-8').splitlines()]
     termination=replay_stopping(trace,cfg['budget_policy'],cfg['training']['epochs'])
+    return audit_training_outputs(cfg,training,expected,termination)
+
+
+def audit_training_outputs(cfg,training,expected,termination):
+    """按已重放的停止规则核验实测样本、逐步记录、完整权重和图集。"""
+    from .detector_local_visuals import read_json_local
     batches=audit_local_batches(training,expected,termination['actual_epochs'],cfg['training']['batch'],cfg['training']['amp'])
     attempts,updates,skips,exposures=(batches[k] for k in ('batch_attempts','applied_updates','amp_skips','image_exposures'))
     epoch=termination['actual_epochs'];per_epoch=batches['per_epoch']

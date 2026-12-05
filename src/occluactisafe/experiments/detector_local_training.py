@@ -305,7 +305,9 @@ def rich_trainer_class(expected_batch,policy,options):
                     'numpy_rng':np.random.get_state(),'torch_rng':torch.get_rng_state(),'cuda_rng':torch.cuda.get_rng_state_all(),
                     'loader_generator_state':self.train_loader.generator.get_state() if self.train_loader.generator is not None else None}
                 buffer=io.BytesIO();torch.save(checkpoint,buffer)
-                publish_weights(self.save_dir,buffer.getvalue(),(stage/'best.pt').is_file(),
+                # 专项 Q 配方在并列轮保留最早的 best；其他配方沿用原生判定。
+                is_best=(stage/'best.pt').is_file() and getattr(self,'_quality_new_best',True)
+                publish_weights(self.save_dir,buffer.getvalue(),is_best,
                                 {'epoch':self.epoch+1,'applied_updates':self._n17_step,'batch_attempts':self._local_attempt})
             return True
 

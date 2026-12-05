@@ -1,6 +1,7 @@
 """N17 V3 既有路口新片段。YOLOv8x 仅从已登记官方权重独立训练。"""
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import csv
 import gc
 import hashlib
@@ -148,8 +149,9 @@ def stop_worker(process):
     process.wait(timeout=30)
 
 
-def train_worker(task, directory, env):
-    command=[sys.executable,str(PROJECT_ROOT/'scripts/train_n17_site.py'),'--worker-task',str(task)]
+def train_worker(task, directory, env, *, entry='train_n17_site.py'):
+    require(entry in ('train_n17_site.py','train_n17_site_quality.py'), '未知跨序列训练入口')
+    command=[sys.executable,str(PROJECT_ROOT/'scripts'/entry),'--worker-task',str(task)]
     settings_dir=directory/'04_开发与复核/Ultralytics设置'
     prepare_font_cache(settings_dir,env['font_path'])
     child_env={**os.environ,'CUDA_VISIBLE_DEVICES':env['worker_cuda_visible_devices'],'PYTHONUTF8':'1',
@@ -173,16 +175,10 @@ def train_worker(task, directory, env):
     sampler.check()
 
 
-def scoped_worker(task_path):
+@contextmanager
+def private_label_cache(directory):
     """把 Ultralytics 标签缓存隔离到本 seed，避免访问便携包其他划分的混合缓存。"""
     from ultralytics.data.dataset import YOLODataset
-    task=read_json(task_path)
-    directory=Path(task['attempt']).resolve()
-    require(task['family']==MODEL and task['seed'] in SEEDS and task_path.resolve()==directory/'任务参数.json',
-            '专项 worker 身份不符')
-    record=read_json(directory/'专项训练任务.json')
-    require(record['status']=='training' and sha256(record['initial_weight_path'])==ASSETS['yolov8x.pt']
-            and sha256(task['config'])==record['config_sha256'], '训练启动前官方权重或冻结配置发生变化')
     cache=directory/'本次训练标签缓存'
     cache.mkdir(exist_ok=False)
     original=YOLODataset._load_or_scan_cache
@@ -193,9 +189,21 @@ def scoped_worker(task_path):
 
     YOLODataset._load_or_scan_cache=local_cache
     try:
-        worker(task_path)
+        yield
     finally:
         YOLODataset._load_or_scan_cache=original
+
+
+def scoped_worker(task_path):
+    task=read_json(task_path)
+    directory=Path(task['attempt']).resolve()
+    require(task['family']==MODEL and task['seed'] in SEEDS and task_path.resolve()==directory/'任务参数.json',
+            '专项 worker 身份不符')
+    record=read_json(directory/'专项训练任务.json')
+    require(record['status']=='training' and sha256(record['initial_weight_path'])==ASSETS['yolov8x.pt']
+            and sha256(task['config'])==record['config_sha256'], '训练启动前官方权重或冻结配置发生变化')
+    with private_label_cache(directory):
+        worker(task_path)
 
 
 def audit(directory, seed):
@@ -213,12 +221,16 @@ def audit(directory, seed):
     args=yaml.safe_load((training/'运行选项.yaml').read_text(encoding='utf8'))
     require(all(args[k]==v for k,v in NATIVE.items()) and args['seed']==seed and
             Path(args['model']).resolve()==Path(record['initial_weight_path']).resolve(), 'V3 实际训练参数与冷启动配方不符')
+    return dict(result, **audit_resources(directory))
+
+
+def audit_resources(directory):
     stats=directory/'逐200毫秒显卡与系统内存.csv'
     with stats.open(encoding='utf8',newline='') as stream:
         samples=[(float(r['driver_mib']),float(r['available_ram_mib'])) for r in csv.DictReader(stream)]
     require(samples and all(0<mem<=14336 and math.isfinite(ram) and ram>=1536 for mem,ram in samples),
             '训练过程中实测显存或内存超界')
-    return dict(result, resource_samples=len(samples), resource_sha256=sha256(stats),
+    return dict(resource_samples=len(samples), resource_sha256=sha256(stats),
                 peak_driver_mib=max(g for g,_ in samples), minimum_ram_mib=min(r for _,r in samples))
 
 
