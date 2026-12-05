@@ -762,6 +762,26 @@
       "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_center_eval_b1a71e1d14624a479ddf567744c61620",
       "evidence_file": "逐帧复核/中心估计与原始接地点独立开发结果.json",
       "evidence_sha256": "58e81c2eef0a114d609e9cae1a1a2213e710b1b29fcfd8121c9396afa5b312ad"
+    },
+    {
+      "node": "N18",
+      "purpose": "N18同截止源端融合复核，真实车载到达时刻未知，视频控制未准入",
+      "original_artifact_path": "节点资料/N18_相机标定与视频融合/04_开发与复核/n18_spd_dual_replay_93a0575b245e4fe9b2429a53f7440d83",
+      "physical_artifact_path": "节点资料/N18_相机标定与视频融合/04_开发与复核/n18_spd_dual_replay_93a0575b245e4fe9b2429a53f7440d83",
+      "legacy_directory": "last_n18_spd_dual_replay_93a0575b245e4fe9b2429a53f7440d83",
+      "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_spd_dual_replay_93a0575b245e4fe9b2429a53f7440d83",
+      "evidence_file": "双臂回放产物清单.json",
+      "evidence_sha256": "3f22b995b125bfa04841d20f977fb4bdf1773648862a4597e675f4c5d3153dfd"
+    },
+    {
+      "node": "N18",
+      "purpose": "N18快门时刻敏感性核查，视频控制未准入",
+      "original_artifact_path": "节点资料/N18_相机标定与视频融合/04_开发与复核/n18_spd_shutter_e60b7ee613564c4ab3372ecc03d92c27",
+      "physical_artifact_path": "节点资料/N18_相机标定与视频融合/04_开发与复核/n18_spd_shutter_e60b7ee613564c4ab3372ecc03d92c27",
+      "legacy_directory": "last_n18_spd_shutter_e60b7ee613564c4ab3372ecc03d92c27",
+      "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_spd_shutter_e60b7ee613564c4ab3372ecc03d92c27",
+      "evidence_file": "复算产物核验清单.json",
+      "evidence_sha256": "56f4f8b4251f3174bd132c2f878c76d66743acd2ce22e6143ad72c71d2185aed"
     }
   ],
   "retired_entries": [
