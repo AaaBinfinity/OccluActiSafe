@@ -214,7 +214,13 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
     for metric, score in overall.items():
         require(math.isclose(float(best[metric]), score, rel_tol=0, abs_tol=1e-9), "导出与选中轮验证不一致")
     examples = []
-    for i, tags in selection(categories, values["miss"]).items():
+    selected = selection(categories, values["miss"])
+    # 保留事先冻结的每类首例/首漏。另存首个命中作追加展示，与预登记案例分清。
+    for category in sorted(set(categories)):
+        hits = np.flatnonzero((categories == category) & ~values["miss"])
+        if len(hits):
+            selected.setdefault(int(hits[0]), []).append("补充原序首个命中")
+    for i, tags in selected.items():
         history = val.inputs([i])
         origin = history["target_origin"][0]
         lanes = history["lane_mask"][0]
