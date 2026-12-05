@@ -128,6 +128,9 @@ def capture_validation(validator, directory, epoch, phase):
             'native_confusion_iou':float(inspect.signature(cm.process_batch).parameters['iou_thres'].default) if cm is not None else None,
             'category_id_map':list(validator.class_map),'native_metrics':metrics.results_dict,
             'note':'原生验证定义；不是N16固定0.25操作点评分，不是逐步验证'}
+    if hasattr(validator, '_input_shapes'):
+        result.update(input_long_side=validator.dataloader.dataset.imgsz,
+                      padded_tensor_shapes=dict(validator._input_shapes))
     target=directory/'逐轮验证原值'/('最佳权重验证.json' if phase=='best_checkpoint' else f'第{epoch:04d}轮.json')
     write_json(target,result)
     if phase=='epoch':append_json(directory/'逐轮分类验证指标.jsonl',{'epoch':epoch,'classes':table,'source':str(target),'sha256':sha256(target)})

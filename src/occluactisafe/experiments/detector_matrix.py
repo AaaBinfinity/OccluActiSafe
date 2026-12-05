@@ -77,7 +77,8 @@ def train_one(cfg, family, seed, directory):
         if transfer['aliases'] and not resume:
             state['class_transfer_check'] = verify_person_transfer(model, cfg['classes'])
         state['pretrained_parameter_count'] = sum(p.numel() for p in model.model.parameters())
-        state['pretrained_gflops_960'] = float(get_flops(model.model, imgsz=cfg['training']['imgsz']))
+        image_size = cfg['training']['imgsz']
+        state[f'pretrained_gflops_{image_size}'] = float(get_flops(model.model, imgsz=image_size))
         write_json(directory/'训练状态.json', state)
         policy = cfg.get('budget_policy')
         factory=trainer_class(cfg['training']['batch'],policy,cfg.get('record_epoch_timing',False))
@@ -127,7 +128,7 @@ def train_one(cfg, family, seed, directory):
         if state['amp_actual'] != state['amp_requested']:
             raise RuntimeError('实际AMP与冻结配方不同，拒绝混比')
         state['parameter_count'] = sum(p.numel() for p in model.trainer.model.parameters())
-        state['gflops_960'] = float(get_flops(model.trainer.model, imgsz=cfg['training']['imgsz']))
+        state[f'gflops_{image_size}'] = float(get_flops(model.trainer.model, imgsz=image_size))
         state.update(status='paused_at_declared_epoch' if local and local.get('controlled_trial') else 'completed',
                      finished_at=now(), checkpoint=str(checkpoint),
                      checkpoint_sha256=sha256(checkpoint),

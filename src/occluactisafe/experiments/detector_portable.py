@@ -209,7 +209,7 @@ def verify_input(root, hash_files=True, progress=False):
                   'test_media_opened': 0, 'counts': counts, 'full_hash_verification': hash_files}
 
 
-def stage_snapshot(input_root, rows, destination):
+def stage_snapshot(input_root, rows, destination, *, train_dev_keys=frozenset()):
     """只写路径重绑定的元数据；RGB/标签仍在便携输入目录，不复制20GB图像。"""
     input_root, destination = Path(input_root).resolve(), Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=False)
@@ -220,7 +220,13 @@ def stage_snapshot(input_root, rows, destination):
         image, _ = row_paths(row)
         row.update(original_image=row['image'], original_source_image=row['source_image'],
                    image=str(bounded(input_root, image)), source_image=str(bounded(input_root, image)))
+        if row['key'] in train_dev_keys:
+            if row['role'] != 'train':
+                raise ValueError('开发集重绑定只允许来自原训练组的帧')
+            row.update(source_role='train', role='model_val')
         moved.append(row)
+    if {row['key'] for row in moved if row.get('source_role') == 'train' and row['role'] == 'model_val'} != set(train_dev_keys):
+        raise ValueError('开发集重绑定清单含缺失帧')
     index = destination/'逐帧数据索引.jsonl'
     index.write_text(''.join(json.dumps(r, ensure_ascii=False)+'\n' for r in moved), encoding='utf-8')
     for role in ('train', 'model_val'):

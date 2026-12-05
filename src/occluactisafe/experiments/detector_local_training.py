@@ -157,6 +157,13 @@ def rich_trainer_class(expected_batch,policy,options):
                 'host_available_mib_at_setup':psutil.virtual_memory().available/2**20})
             return result
 
+        def preprocess_batch(self, batch):
+            prepared = super().preprocess_batch(batch)
+            expected = options.get('verified_image_size')
+            if expected and tuple(prepared['img'].shape[-2:]) != (expected, expected):
+                raise ValueError('实际训练张量与冻结输入尺寸不同')
+            return prepared
+
         def get_validator(self):
             validator=super().get_validator()
             if options.get('validation_batch'):
@@ -164,6 +171,20 @@ def rich_trainer_class(expected_batch,policy,options):
             if options.get('validation_workers') is not None:
                 validator.args.workers=options['validation_workers']
             class RecordedValidator(type(validator)):
+                def preprocess(self, batch):
+                    prepared = super().preprocess(batch)
+                    expected = options.get('verified_image_size')
+                    if expected:
+                        if self.args.imgsz != expected or self.dataloader.dataset.imgsz != expected:
+                            raise ValueError('原生验证实际缩放边长偏离冻结配方')
+                        phase = (self._n17_phase, self._n17_epoch)
+                        if getattr(self, '_resolution_phase', None) != phase:
+                            self._resolution_phase = phase
+                            self._input_shapes = {}
+                        h, w = prepared['img'].shape[-2:]
+                        shape = f'{h}x{w}'
+                        self._input_shapes[shape] = self._input_shapes.get(shape, 0) + len(prepared['img'])
+                    return prepared
                 def eval_json(self,stats):
                     if not getattr(self,'is_coco',False) and not getattr(self,'is_lvis',False):
                         # save_json用于保留SPD/CARLA预测；不触发COCO扩展依赖或保留未实测的占位零。
