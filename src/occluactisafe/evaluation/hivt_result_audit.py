@@ -18,6 +18,9 @@ N07_SHA = {
     "model_val_targets.json": "4b1022c7b863b7fc0286864cadae6eca52ff37ac5e122aacec5f83dbad7990b2",
     "model_val_cache.npz": "abfd44b1f229c640c21bfb91040035bb2bab94619d93f283d67c871918a69c77",
     "train_targets.json": "fcab53cf22006bc008e6a638e550a70fad0d078c368d459f7b1dbe7b242b23fc",
+    "seed_17/step_metrics.csv": "b9964f84980d3680a04665cfc43e00814b736afdb2f36b043f5b7b10928352a1",
+    "seed_29/step_metrics.csv": "53df9a03733b1e331effe798cc0d565dd7ab19674a586a8e49dc891ee5898cce",
+    "seed_43/step_metrics.csv": "47b7c828c3bbf554c43d73fd7641c52e8bf74c2ad1eecbe5321b582cbdbae548",
 }
 
 
@@ -123,7 +126,7 @@ def audit_updates(rows, seed, count, epochs, batch, lr, budget):
             "measured_step_maxima": peak, "last_logged_elapsed_s": last_time}
 
 
-def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count):
+def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
     result = read(seed_dir / "result.json")
     run = seed_dir.parent
     manifest, env = read(run / "manifest.json"), read(run / "environment.json")
@@ -146,6 +149,12 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count):
         require(verified[file] == result[key], f"{file} 哈希不符")
     raw_steps = table(seed_dir / "step_metrics.csv")
     updates = audit_updates(raw_steps, seed, count, 3, 64, recipe["learning_rate"], contract["budget"])
+    ref_steps = table(n07 / f"seed_{seed}" / "step_metrics.csv")
+    require(len(ref_steps) == len(raw_steps), "N07 与 N20 实测更新次数不相同")
+    for i,(previous,current) in enumerate(zip(ref_steps,raw_steps)):
+        require(json.loads(previous["batch_target_indices"]) == json.loads(current["batch_target_indices"]),
+                f"N07 和 N20 实测批次顺序不同：种子 {seed} 第 {i+1} 步")
+    updates["n07_batches_with_identical_measured_order"] = len(ref_steps)
     require(updates["step_log_prefix_sha256"] == result["step_log_prefix_sha256"], "逐步指标前缀哈希不同")
     require(0 < result["peak_allocated_bytes"] <= result["peak_reserved_bytes"] <=
             contract["budget"]["max_gpu_allocator_mib"] * 1024**2 and
@@ -217,7 +226,7 @@ def audit_results(seed_dirs, cache, n07):
             and np.array_equal(mask, exported_mask), "独立真值与导出监督不符")
     summaries, examples = {}, {}
     for seed in SEEDS:
-        summaries[str(seed)], examples[str(seed)] = audit_seed(seed_dirs[seed], seed, keys, truth, val, cache, len(train))
+        summaries[str(seed)], examples[str(seed)] = audit_seed(seed_dirs[seed], seed, keys, truth, val, cache, len(train), n07)
     # 路径或 run_id 可不同，同机三种子必备契约完全相同。
     contracts = [r["contract"] for r in summaries.values()]
     require(all(c == contracts[0] for c in contracts), "种子使用了不同任务契约")
