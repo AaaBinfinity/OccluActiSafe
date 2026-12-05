@@ -1,6 +1,7 @@
 """在与 N07 相同的 TFD 目标和预算上训练、恢复及统一评测官方 HiVT。"""
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -113,6 +114,7 @@ def evaluate(model, data, batch_size, *, save_dir=None, guard=None):
     model.eval()
     overall, categories = MetricAccumulator(), {}
     predictions, logits, measurements = [], [], []
+    replay_sample = None
     for offset in range(0, len(data), batch_size):
         if guard:
             guard()
@@ -120,6 +122,11 @@ def evaluate(model, data, batch_size, *, save_dir=None, guard=None):
         out, origins = forward_targets(model, data, ids)
         pred = out.xy.detach().cpu().numpy().astype(np.float64) + origins[:, None, None]
         mode_logits = out.logits.detach().cpu().numpy()
+        if offset == 0:
+            count = min(8, len(ids))
+            replay_sample = {"first_target_keys": list(data.keys[:count]), "count": count,
+                             "predictions_sha256": hashlib.sha256(pred[:count].tobytes()).hexdigest(),
+                             "logits_sha256": hashlib.sha256(mode_logits[:count].tobytes()).hexdigest()}
         truth, mask = data.labels(ids)
         for i, index in enumerate(ids):
             key = data.keys[index]
@@ -135,7 +142,8 @@ def evaluate(model, data, batch_size, *, save_dir=None, guard=None):
         np.savez_compressed(save_dir / "validation_predictions.npz", predictions=np.concatenate(predictions),
                             logits=np.concatenate(logits))
         write_table(save_dir / "per_agent_metrics.csv", measurements)
-    return {"overall": overall.summary(), "categories": {key: value.summary() for key, value in categories.items()}}
+    return {"overall": overall.summary(), "categories": {key: value.summary() for key, value in categories.items()},
+            "replay_sample": replay_sample}
 
 
 def _initial_progress():
@@ -246,7 +254,8 @@ def train_seed(cfg, train, val, model_factory, directory, device, contract, *, r
                               "latest_sha256": sha256(directory / "latest.pt")}
                     write_json(directory / "result.json", result)
                     return result
-            metrics = evaluate(model, val, batch_size, guard=guard)["overall"]
+            validation = evaluate(model, val, batch_size, guard=guard)
+            metrics = validation["overall"]
             score = metrics["minADE_m"]
             if score is None or metrics["scored"] != len(val):
                 raise RuntimeError("完整验证缺少可计分目标")
@@ -258,6 +267,7 @@ def train_seed(cfg, train, val, model_factory, directory, device, contract, *, r
             progress.update(epoch=epoch + 1, next_batch=0, epoch_loss_sum=0., epoch_grad_max=0.)
             if improved:
                 progress["best_score"] = score
+                progress["best_replay_sample"] = validation["replay_sample"]
                 snapshot("best.pt")
                 progress["best_sha256"] = sha256(directory / "best.pt")
                 preserve_best(directory / "best.pt", directory / f"best_{progress['best_sha256']}.pt")
@@ -272,6 +282,8 @@ def train_seed(cfg, train, val, model_factory, directory, device, contract, *, r
         publishing_epoch = True
         load_checkpoint(directory / "best.pt", model, None, contract)
         final = evaluate(model, val, batch_size, save_dir=directory, guard=guard)
+        if final["replay_sample"] != progress["best_replay_sample"]:
+            raise ValueError("重载前后同一验证目标的完整6模态轨迹或logits出现字节差异")
         if abs(final["overall"]["minADE_m"] - progress["best_score"]) > 1e-9:
             raise ValueError("重载的 best 预测与模型选择时的全验证分数不一致")
         render(directory)
@@ -279,6 +291,7 @@ def train_seed(cfg, train, val, model_factory, directory, device, contract, *, r
         result = {"status": "completed", "seed": seed, "steps": progress["steps"], "epochs": progress["epoch"],
                   "metrics": final, "wall_seconds": elapsed(), "step_log_prefix_sha256": log.sha256,
                   "best_sha256": progress["best_sha256"], "latest_sha256": sha256(directory / "latest.pt"),
+                  "checkpoint_reload_equal": True,
                   "predictions_sha256": sha256(directory / "validation_predictions.npz"),
                   "per_agent_sha256": sha256(directory / "per_agent_metrics.csv"),
                   "parameters": sum(p.numel() for p in model.parameters()),

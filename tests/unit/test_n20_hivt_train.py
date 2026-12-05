@@ -102,6 +102,8 @@ class TestHiVTTrain(unittest.TestCase):
             latest = base / "pause/latest.pt"
             resumed = run("resumed", resume=latest)
             self.assertEqual(uninterrupted["metrics"], resumed["metrics"])
+            self.assertTrue(resumed["checkpoint_reload_equal"])
+            self.assertEqual(resumed["metrics"]["replay_sample"]["count"], 3)
             for part in ("model", "optimizer"):
                 first = torch.load(base / "full/latest.pt", weights_only=True)[part]
                 second = torch.load(base / "resumed/latest.pt", weights_only=True)[part]
