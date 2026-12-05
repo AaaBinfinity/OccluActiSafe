@@ -276,7 +276,7 @@ def read_measured(origin, name, weight_hash, config_hash, count, backend):
     return m
 
 
-def review_development(study,group,model,official):
+def review_development(study,group,model,official,*,frozen_algorithm=None):
     quality=study/QUALITY
     common,folder,dirs=member_roots(quality,'dev',group)
     summary=read_json(folder/'阶段结果.json')
@@ -284,7 +284,7 @@ def review_development(study,group,model,official):
     require(summary['phase']=='dev' and summary['selected_group']==group and summary['weights']==weights
             and summary['training_identity']==training and summary['official_sha256']==official and
             summary['split_sha256']==site.SPLIT and summary['confirmation_sha256']==site.CONFIRMATION and
-            summary['algorithm_sha256']==algorithm_sha() and summary['protocol']==site.protocol('dev')
+            summary['algorithm_sha256']==(frozen_algorithm or algorithm_sha()) and summary['protocol']==site.protocol('dev')
             and summary['counts']==site.COUNTS['dev'] and summary['frozen_confirmation'] is None and
             summary['arm_directories']=={k:(v/k).relative_to(quality).as_posix() for k,v in dirs.items()},
             '已封存开发组与当前冻结条件或来源不同')
