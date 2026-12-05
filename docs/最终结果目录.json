@@ -782,6 +782,16 @@
       "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_spd_shutter_e60b7ee613564c4ab3372ecc03d92c27",
       "evidence_file": "复算产物核验清单.json",
       "evidence_sha256": "56f4f8b4251f3174bd132c2f878c76d66743acd2ce22e6143ad72c71d2185aed"
+    },
+    {
+      "node": "N18",
+      "purpose": "冻结RGB外观检索定位独立开发研究，近中距离定位门槛均未通过，仅供研究，视频控制未准入",
+      "original_artifact_path": "节点资料/N18_相机标定与视频融合/04_开发与复核/n18_spd_appearance_retrieval_fb3f64607bc648fabc2d9d6f0c9aef4d",
+      "physical_artifact_path": "节点资料/N18_相机标定与视频融合/04_开发与复核/n18_spd_appearance_retrieval_fb3f64607bc648fabc2d9d6f0c9aef4d",
+      "legacy_directory": "last_n18_spd_appearance_retrieval_fb3f64607bc648fabc2d9d6f0c9aef4d",
+      "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_spd_appearance_retrieval_fb3f64607bc648fabc2d9d6f0c9aef4d",
+      "evidence_file": "外观检索产物清单.json",
+      "evidence_sha256": "512cc6e32c36bca8f31ea4023178a1eec9deca3425f8689a95b1a78b5ad3e6da"
     }
   ],
   "retired_entries": [
