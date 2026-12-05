@@ -692,6 +692,16 @@
       "legacy_directory": "last_n17_local_yolo11x_seed43_f3b915c7f7144553bcea266748ef043d",
       "evidence_file": "本机训练任务.json",
       "evidence_sha256": "2c0154f172f0113f0ebff7e41dd7b17750f8a24808736a46e9d537d9092a4fe5"
+    },
+    {
+      "node": "N17",
+      "purpose": "十八项本机训练比较图（由既有验证记录绘制）",
+      "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_model_figures_20261205",
+      "original_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_model_figures_20261205",
+      "physical_artifact_path": "节点资料/N17_检测器比较/02_运行产物/n17_model_figures_20261205",
+      "legacy_directory": "last_n17_model_figures_20261205",
+      "evidence_file": "产物清单.json",
+      "evidence_sha256": "03c69cf2c4afbecd444eb65879867c4cec175713e83a1e0de50299e6c21558d6"
     }
   ],
   "retired_entries": [
