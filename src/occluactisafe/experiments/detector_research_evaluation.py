@@ -108,9 +108,25 @@ def finite(value, lower, upper):
     return value
 
 
+def class_counts(domain, cls):
+    # score_detections 对既无 GT 又无操作点预测的类省略整行。
+    counts = domain['by_class'].get(cls, dict(gt=0, tp=0, fp=0, fn=0))
+    gt, tp, fp, fn = (counts.get(key) for key in ('gt', 'tp', 'fp', 'fn'))
+    require(all(type(v) is int and v >= 0 for v in (gt,tp,fp,fn)) and gt == tp+fn, '分类分母无效')
+    return dict(gt=gt, tp=tp, fp=fp, fn=fn)
+
+
+def class_ap(domain, cls):
+    value = domain['ap50_by_class'].get(cls)
+    if value is None or class_counts(domain, cls)['gt'] == 0:
+        return None
+    return finite(value, 0, 1)
+
+
 def ap_values(domain):
-    values = [finite(domain['ap50_by_class'][cls], 0, 1) for cls in PRIMARY]
-    return {'macro_ap50': sum(values)/len(values), 'pedestrian_ap50': values[1]}
+    values = [class_ap(domain, cls) for cls in PRIMARY]
+    macro = sum(values)/len(values) if None not in values else None
+    return {'macro_ap50': macro, 'pedestrian_ap50': values[1]}
 
 
 def research_gate(candidate, baseline):
@@ -122,17 +138,19 @@ def research_gate(candidate, baseline):
     reasons, by_class = [], {}
     domain = candidate['domains']['SPD']
     for cls in PRIMARY:
-        counts = domain['by_class'].get(cls, {})
-        gt, tp, fp, fn = (counts.get(k) for k in ('gt','tp','fp','fn'))
-        require(all(type(v) is int and v >= 0 for v in (gt,tp,fp,fn)) and gt == tp+fn, '分类分母无效')
-        by_class[cls] = dict(gt=gt, tp=tp, fp=fp, fn=fn)
+        counts = by_class[cls] = class_counts(domain, cls)
+        gt, tp, fp, fn = (counts[k] for k in ('gt','tp','fp','fn'))
         if gt == 0 or tp < fn or tp < fp:
             reasons.append(cls + '的GT分母、召回或精确率未达标')
     effect = ap_values(domain)
     reference = ap_values(baseline['domains']['SPD'])
-    if effect['macro_ap50'] <= reference['macro_ap50']:
+    if None in (effect['macro_ap50'], reference['macro_ap50']):
+        reasons.append('三类宏平均AP50不可估计')
+    elif effect['macro_ap50'] <= reference['macro_ap50']:
         reasons.append('三类宏平均AP50未高于官方基线')
-    if effect['pedestrian_ap50'] < reference['pedestrian_ap50']:
+    if None in (effect['pedestrian_ap50'], reference['pedestrian_ap50']):
+        reasons.append('行人AP50不可估计')
+    elif effect['pedestrian_ap50'] < reference['pedestrian_ap50']:
         reasons.append('行人AP50低于官方基线')
     carla = candidate['domains']['CARLA']
     require(carla['negative_frames'] == 60, 'CARLA空帧分母改变')
@@ -148,8 +166,39 @@ def research_gate(candidate, baseline):
                 spd_official=reference, carla_negative_fp=fp, negative_frames=60, detector_p95_ms=times)
 
 
+def arm_directory(directory, name):
+    ticket = directory/(name+'_零面积修复重评.json')
+    if directory.name == 'dev' and name.startswith('seed_') and ticket.is_file():
+        return directory/(name+'_零面积修复')
+    return directory/name
+
+
+def authorize_zero_area_retry(directory, name, weight_sha, cfg):
+    """单独保存原失败证据指纹；新臂与原前向账均有独立路径。"""
+    require(directory.name == 'dev' and name in {f'seed_{s}' for s in SEEDS}, '仅允许开发候选修复重评')
+    first = directory/name
+    state_path = first/'评测状态.json'
+    first_counter = directory/(name+'_前向计数.json')
+    state, counter = read_json(state_path), read_json(first_counter)
+    require(state['status'] == 'failed' and state['error'] == "ValueError('检测框面积必须为正')"
+            and state['seed'] == int(name.split('_')[1]) and state['weight_sha256'] == weight_sha
+            and state['config_sha256'] == cfg['_config_sha256']
+            and state['data_index_sha256'] == cfg['dataset_snapshot']['index_sha256']
+            and state['forward_budget'] == counter and counter['pending_phase'] == 'model_val'
+            and counter['observed_forward_starts']['model_val'] > 0, '原开发失败的原因、前向账或评分身份不符')
+    ticket = directory/(name+'_零面积修复重评.json')
+    require(ticket.exists() or not (directory/(name+'_封存.json')).exists(), '原臂已经封存')
+    freeze(ticket, dict(reason='原解析器拒绝零面积框，使用相同权重和验证帧全量重评',
+                        weight_sha256=weight_sha, config_sha256=cfg['_config_sha256'],
+                        previous_observed_forward_starts=counter['observed_forward_starts'],
+                        previous_state_sha256=sha256(state_path), previous_forward_sha256=sha256(first_counter),
+                        previous_predictions_sha256=sha256(first/'逐帧预测跟踪与计时.jsonl')))
+
+
 def evaluate_arm(directory, cfg, model, name, weight, digest, count):
-    arm = directory/name
+    arm = arm_directory(directory, name)
+    if arm != directory/name:
+        authorize_zero_area_retry(directory, name, digest, cfg)
     receipt = directory/(name+'_封存.json')
     paths = (arm/'验证指标.json', arm/'逐帧预测跟踪与计时.jsonl', arm/'产物清单.json')
     require(sha256(weight) == digest, '待评权重哈希已改变')
@@ -160,10 +209,12 @@ def evaluate_arm(directory, cfg, model, name, weight, digest, count):
         require(sealed['files'] == {p.name:sha256(p) for p in paths} and sealed['weight_sha256'] == digest,
                 '已完成评测的证据改变')
     else:
-        require(not arm.exists(), f'已有未完成的评分尝试，不能自动重放 {arm}')
-        counter = ForwardBudget(cfg['evaluation']['imgsz'], directory/(name+'_前向计数.json'),
+        counter_path = directory/(arm.name+'_前向计数.json')
+        require(not arm.exists() and not counter_path.exists(), f'已有未完成的评分尝试，不能自动重放 {arm}')
+        counter = ForwardBudget(cfg['evaluation']['imgsz'], counter_path,
                                 scored_frames=count, official_coco=official)
-        evaluate_one(cfg, model, weight, 'pretrained' if official else 'finetuned', seed, arm, forward_audit=counter)
+        evaluate_one(cfg, model, weight, 'pretrained' if official else 'finetuned', seed, arm,
+                     forward_audit=counter, retain_zero_area=True)
         counter.verify_complete()
         freeze(receipt, dict(weight_sha256=digest, files={p.name:sha256(p) for p in paths}))
     record = read_json(paths[0])
@@ -197,7 +248,7 @@ def weight_identity(study, model, split_sha, official, paths, seeds):
 
 
 def promote(dev, weights, split_sha, confirm_sha, official, model):
-    require(dev['phase'] == 'dev' and dev['eligible'] is True
+    require(set(weights) == {f'seed_{s}' for s in SEEDS} and dev['phase'] == 'dev' and dev['eligible'] is True
             and dev['weights'] == weights and dev['split_sha256'] == split_sha
             and dev['confirmation_sha256'] == confirm_sha and dev['official_sha256'] == official
             and dev['model'] == model and set(dev['decisions']) == set(weights)
@@ -215,9 +266,11 @@ def draw_research_scores(directory, results):
     for name, result in results.items():
         domain = result['domains']['SPD']
         for cls in PRIMARY:
-            counts = domain['by_class'][cls]
+            counts = class_counts(domain, cls)
+            hits, gt, predicted = counts['tp'], counts['gt'], counts['tp']+counts['fp']
             rows.append(dict(候选=name, 类别=cls, TP=counts['tp'], FP=counts['fp'], FN=counts['fn'], GT=counts['gt'],
-                             召回率=counts['recall'], 精确率=counts['precision'], AP50=domain['ap50_by_class'][cls],
+                             召回率=hits/gt if gt else None, 精确率=hits/predicted if predicted else None,
+                             AP50=class_ap(domain, cls),
                              宏平均AP50=ap_values(domain)['macro_ap50']))
     table = directory/'专项分类准入原值.csv'
     with table.open('w', encoding='utf-8-sig', newline='') as stream:
@@ -230,6 +283,9 @@ def draw_research_scores(directory, results):
         for offset, key in enumerate(('召回率','精确率','AP50')):
             ax.bar([i+(offset-1)*.24 for i in range(len(values))],
                    [r[key] if r[key] is not None else math.nan for r in values], width=.22, label=key)
+            for i, row in enumerate(values):
+                if row[key] is None:
+                    ax.text(i+(offset-1)*.24, .02, 'NA', ha='center', fontsize=7)
         ax.set(title=f'{label}（GT {values[0]["GT"]}）', ylim=(0,1),
                xticks=range(len(values)), xticklabels=['官方' if r['候选']=='official' else r['候选'] for r in values])
     axes[0].set_ylabel('SPD 指标（0 至 1）')
@@ -242,7 +298,7 @@ def draw_research_scores(directory, results):
         outputs[path.name] = sha256(path)
     plt.close(fig)
     write_json(directory/'专项图表来源.json', dict(table=table.name, table_sha256=sha256(table),
-                source_metrics={k:sha256(directory/k/'验证指标.json') for k in results}, images=outputs))
+                source_metrics={k:sha256(arm_directory(directory,k)/'验证指标.json') for k in results}, images=outputs))
 
 
 def run(args):
@@ -260,6 +316,9 @@ def run(args):
     baseline_only = args.baseline_only
     require(not baseline_only or phase == 'dev', '单独官方基线仅用于开发阶段')
     require(args.probe_seed is None or (phase == 'dev' and not baseline_only), '单 seed 诊断仅用于开发候选')
+    retry = getattr(args, 'retry_zero_area', False)
+    require(not retry or (phase == 'dev' and args.probe_seed in SEEDS and not baseline_only),
+            '零面积修复重评必须显式指定开发诊断 seed')
     seeds = SEEDS if args.probe_seed is None else (args.probe_seed,)
     partition = node/'02_运行产物'/STUDY/'partition'
     split_file = args.split or partition/'split.json'
@@ -310,6 +369,8 @@ def run(args):
         if args.probe_seed is None:
             freeze(directory/'待评权重.json', hashes)
         for name, path in zip(hashes, paths):
+            if retry:
+                authorize_zero_area_retry(directory, name, hashes[name], cfg)
             result[name] = evaluate_arm(directory, cfg, model, name, path, hashes[name], len(rows))
         if phase == 'v1':
             members = family_candidates(list(result.values()), SEEDS)
@@ -324,7 +385,7 @@ def run(args):
             freeze(path, dict(**contract, weights=hashes, decisions=decisions, confirmation_permitted=False))
             return path
         summary = dict(**contract, eligible=eligible, decisions=decisions, weights=hashes,
-                       metrics_sha256={k:sha256(directory/k/'验证指标.json') for k in result})
+                       metrics_sha256={k:sha256(arm_directory(directory,k)/'验证指标.json') for k in result})
         if not (directory/'阶段结果.json').exists():
             comparison_plots(directory, list(result.values()))
             if phase != 'v1':
@@ -336,7 +397,7 @@ def run(args):
 def check_decisions(directory, summary):
     metrics = {}
     for name in ('official', *(f'seed_{s}' for s in SEEDS)):
-        path = directory/name/'验证指标.json'
+        path = arm_directory(directory,name)/'验证指标.json'
         digest = sha256(path)
         require(summary['metrics_sha256'][name] == digest ==
                 read_json(directory/(name+'_封存.json'))['files']['验证指标.json'], '开发评分SHA不符')
@@ -359,6 +420,7 @@ def main(argv=None):
     parser.add_argument('--weights', type=Path, nargs='+', metavar='CHECKPOINT', help='按选定 seed 顺序，默认各自训练目录下的 best.pt')
     parser.add_argument('--baseline-only', action='store_true')
     parser.add_argument('--probe-seed', type=int, choices=SEEDS)
+    parser.add_argument('--retry-zero-area', action='store_true', help='对同一开发权重另建臂重评零面积解析失败，保留原前向账')
     args = parser.parse_args(argv)
     if args.phase == 'check':
         print('N17 路口研究评测默认不启动 GPU。当前任务目录', args.study)

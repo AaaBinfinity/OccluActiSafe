@@ -1,10 +1,13 @@
 """N17 路口研究评测的分组、判定和一次性确认机制测试。"""
 import copy
+import csv
 import json
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from occluactisafe.experiments import detector_research_evaluation as ev
 
@@ -54,6 +57,87 @@ class ResearchGateTest(unittest.TestCase):
         self.candidate['domains']['SPD']['ap50_by_class']['vehicle'] = math.nan
         with self.assertRaises(ValueError):
             ev.research_gate(self.candidate,self.baseline)
+
+    def test_missing_class_and_only_false_positives_are_distinct(self):
+        candidate = self.candidate['domains']['SPD']
+        ref = self.baseline['domains']['SPD']
+        del candidate['by_class']['pedestrian']
+        del candidate['ap50_by_class']['pedestrian']
+        ref['by_class']['pedestrian'] = dict(gt=0,tp=0,fp=7,fn=0)
+        ref['ap50_by_class']['pedestrian'] = None
+        gate = ev.research_gate(self.candidate,self.baseline)
+        self.assertFalse(gate['eligible'])
+        self.assertEqual(gate['spd_class_counts']['pedestrian'],dict(gt=0,tp=0,fp=0,fn=0))
+        self.assertEqual(gate['spd'],dict(macro_ap50=None,pedestrian_ap50=None))
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            results = {'official': self.baseline, 'seed_17': self.candidate}
+            for name, data in results.items():
+                ev.write_json(folder/name/'验证指标.json',data)
+            ev.draw_research_scores(folder, results)
+            with (folder/'专项分类准入原值.csv').open(encoding='utf-8-sig',newline='') as stream:
+                rows = [r for r in csv.DictReader(stream) if r['类别']=='pedestrian']
+            self.assertEqual([(r['GT'],r['FP'],r['召回率'],r['精确率'],r['AP50']) for r in rows],
+                             [('0','7','','0.0',''),('0','0','','','')])
+            self.assertTrue((folder/'专项三类精度对照.png').is_file())
+
+    def test_known_positives_without_predictions_have_zero_ap_and_all_missed(self):
+        self.candidate['domains']['SPD']['by_class']['pedestrian'] = dict(gt=8,tp=0,fp=0,fn=8)
+        self.candidate['domains']['SPD']['ap50_by_class']['pedestrian'] = 0.
+        result = ev.research_gate(self.candidate, self.baseline)
+        self.assertFalse(result['eligible'])
+        self.assertEqual(result['spd']['pedestrian_ap50'],0.)
+        self.assertEqual(result['spd_class_counts']['pedestrian']['fn'],8)
+
+    def test_absent_class_v1_three_seed_gate_rejects_with_denominator_unknown(self):
+        runs = [dict(candidate_id=f'm{s}', family='m', stage='finetuned', seed=s, status='completed',
+                     spd_recall={'vehicle':.99,'cyclist':.97,'pedestrian':None},
+                     carla_empty_frame_fp=0.,detector_p95_ms=1.,parameter_count=1) for s in ev.SEEDS]
+        candidates = ev.family_candidates(runs, ev.SEEDS)
+        self.assertIsNone(candidates[0]['spd_recall']['pedestrian'])
+        self.assertIsNone(candidates[0]['macro_recall_mean'])
+        self.assertIsNone(ev.select_detector(candidates,ev.load_config()['gates'])['selected_candidate'])
+
+    def test_interruption_after_ticket_and_during_arm_does_not_restart_or_pass(self):
+        with TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            ticket=d/'确认票据.json'
+            release={'weights':{'seed_17':'fixed'}}
+            ev.freeze(ticket,release)
+            ev.freeze(ticket,release)
+            with self.assertRaises(ValueError):
+                ev.freeze(ticket,{'weights':{'seed_17':'replacement'}})
+            weight=d/'weight.pt'
+            weight.write_bytes(b'fixture')
+            (d/'seed_17').mkdir()
+            with patch.object(ev,'evaluate_one',side_effect=AssertionError('不得重新评分')):
+                with self.assertRaisesRegex(ValueError,'不能自动重放'):
+                    ev.evaluate_arm(d,{}, {},'seed_17',weight,ev.sha256(weight),2)
+            self.assertFalse((d/'阶段结果.json').exists())
+
+    def test_baseline_only_emits_no_decision_or_confirmation(self):
+        from contextlib import ExitStack
+        with TemporaryDirectory() as temp, ExitStack() as stack:
+            node = Path(temp)
+            study = node/'02_运行产物'/ev.STUDY/'round01_yolo11n/evaluation'
+            before = node/'02_运行产物'/ev.RUN/'冻结数据元信息/逐帧数据索引.jsonl'
+            before.parent.mkdir(parents=True)
+            before.write_bytes(b'x')
+            paths = [node/'split.json', node/'confirmation.json', node/'yolo11n.pt']
+            for p in paths:
+                p.write_bytes(b'{}')
+            args = SimpleNamespace(phase='dev', baseline_only=True, probe_seed=None, weights=None,
+                model='YOLO11n', study=study, split=paths[0], confirmation=paths[1],official=paths[2])
+            for k,v in dict(ROOT=node,INDEX=ev.sha256(before),PARTITION_SHA=ev.sha256(paths[0]),
+                            CONFIRMATION_SHA=ev.sha256(paths[1]),ASSETS={'yolo11n.pt':ev.sha256(paths[2])}).items():
+                stack.enter_context(patch.object(ev,k,v))
+            stack.enter_context(patch.object(ev,'evaluation_rows',return_value=[{'domain':'SPD'}]))
+            stack.enter_context(patch.object(ev,'weight_identity',side_effect=AssertionError('不可访问训练权重')))
+            baseline = stack.enter_context(patch.object(ev,'evaluate_arm',return_value={}))
+            self.assertEqual(ev.run(args),study/'dev/official/验证指标.json')
+            self.assertEqual(baseline.call_args.args[3],'official')
+            self.assertFalse((study/'dev/阶段结果.json').exists())
+            self.assertFalse((node/'03_验收证据'/ev.STUDY/'路口一次确认冻结.json').exists())
 
     def test_single_seed_probe_cannot_unlock_confirmation(self):
         h = {f'seed_{i}': str(i) for i in ev.SEEDS}

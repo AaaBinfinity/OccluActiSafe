@@ -41,6 +41,25 @@ class Detection:
 
 
 @dataclass(frozen=True)
+class ZeroAreaPrediction:
+    """仅用于离线评分的零面积预测，不能作为 ByteTrack 输入。"""
+    xyxy: tuple[float, float, float, float]
+    score: float
+    class_id: str
+
+    def __post_init__(self) -> None:
+        if len(self.xyxy) != 4 or not all(math.isfinite(v) for v in self.xyxy):
+            raise ValueError("检测框必须是4个有限原图xyxy坐标")
+        x1, y1, x2, y2 = self.xyxy
+        if x2 < x1 or y2 < y1 or (x1 != x2 and y1 != y2):
+            raise ValueError("仅允许宽和高非负且至少一项为零的评分框")
+        if not math.isfinite(self.score) or not 0 <= self.score <= 1:
+            raise ValueError("检测置信度必须在[0,1]")
+        if not isinstance(self.class_id, str) or not self.class_id:
+            raise ValueError("class_id必须为非空统一类别")
+
+
+@dataclass(frozen=True)
 class Detections:
     frame_id: str
     timestamp_s: float

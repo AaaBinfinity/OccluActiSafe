@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import math
 
-from occluactisafe.perception.types import Detection, Detections, TrackNamespace
+from occluactisafe.perception.types import Detection, Detections, TrackNamespace, ZeroAreaPrediction
 
 
 class UltralyticsDetector:
@@ -37,6 +37,16 @@ class UltralyticsDetector:
 
     def detect(self, frame, *, frame_id: str, timestamp_s: float,
                namespace: TrackNamespace) -> Detections:
+        return self._detect(frame, frame_id, timestamp_s, namespace, None)
+
+    def detect_for_scoring(self, frame, *, frame_id: str, timestamp_s: float,
+                           namespace: TrackNamespace) -> tuple[Detections, tuple[Detection | ZeroAreaPrediction, ...]]:
+        """一次模型调用，返回可跟踪检测及按模型原顺序保留的全部评分预测。"""
+        predictions = []
+        detections = self._detect(frame, frame_id, timestamp_s, namespace, predictions)
+        return detections, tuple(predictions) if detections.status != "error" else ()
+
+    def _detect(self, frame, frame_id, timestamp_s, namespace, predictions):
         shape = getattr(frame, "shape", None)
         if shape is None or len(shape) != 3 or int(shape[2]) != 3:
             raise ValueError("frame必须是H×W×3 RGB原图数组")
@@ -78,6 +88,16 @@ class UltralyticsDetector:
                                   "error", f"框架类别{index}没有统一类别映射")
             label = self.class_map[index]
             # Ultralytics Results.boxes.xyxy已还原到orig_shape；禁止将网络内部缩放坐标传出。
-            items.append(Detection(tuple(float(v) for v in coords), float(score), label))
+            xy = tuple(float(v) for v in coords)
+            if predictions is not None and len(xy) == 4 and (xy[0] == xy[2] or xy[1] == xy[3]):
+                prediction = ZeroAreaPrediction(xy, float(score), label)
+                if xy[0] < 0 or xy[1] < 0 or xy[2] > width or xy[3] > height:
+                    raise ValueError("检测框必须处于原图像素范围")
+                predictions.append(prediction)
+                continue
+            item = Detection(xy, float(score), label)
+            items.append(item)
+            if predictions is not None:
+                predictions.append(item)
         return Detections(frame_id, timestamp_s, width, height, namespace,
                           tuple(items), "ok" if items else "empty")

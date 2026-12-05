@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from scipy.optimize import linear_sum_assignment
 
-from occluactisafe.perception.types import Detection, PixelTrack
+from occluactisafe.perception.types import Detection, PixelTrack, ZeroAreaPrediction
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class GroundTruthObject:
 class MetricFrame:
     frame_id: str
     ground_truth: tuple[GroundTruthObject, ...]
-    detections: tuple[Detection, ...] = ()
+    detections: tuple[Detection | ZeroAreaPrediction, ...] = ()
     tracks: tuple[PixelTrack, ...] = ()
     metadata: tuple[tuple[str, str], ...] = ()
 

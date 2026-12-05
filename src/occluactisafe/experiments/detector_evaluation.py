@@ -14,7 +14,7 @@ from occluactisafe.common.config import PROJECT_ROOT
 from occluactisafe.evaluation.detection_metrics import (
     GroundTruthObject, MetricFrame, score_detections, score_tracking, score_detection_strata, _match,
 )
-from occluactisafe.perception.types import Detection, Detections, PixelTrack, TrackNamespace
+from occluactisafe.perception.types import TrackNamespace, ZeroAreaPrediction
 from occluactisafe.perception.tracker import ByteTrack, ByteTrackConfig
 from occluactisafe.perception.adapters.ultralytics import UltralyticsDetector
 from .detector_data import load_index
@@ -48,7 +48,7 @@ def metric_summary(frames, operating_confidence):
     point = score_detections(operating)
     aps = [score_detections(frames, iou_threshold=t) for t in np.linspace(.5, .95, 10)]
     point['map50'] = aps[0]['map_at_iou_threshold']
-    point['map50_95'] = float(np.mean([r['map_at_iou_threshold'] for r in aps]))
+    point['map50_95'] = float(np.mean([r['map_at_iou_threshold'] for r in aps])) if point['map50'] is not None else None
     point['ap50_by_class'] = aps[0]['ap_by_class']
     point['ap50_95_by_class'] = {k: float(np.mean([r['ap_by_class'][k] for r in aps]))
                                 if aps[0]['ap_by_class'][k] is not None else None for k in aps[0]['ap_by_class']}
@@ -59,7 +59,8 @@ def metric_summary(frames, operating_confidence):
         subset = [f for f in frames if dict(f.metadata)['camera_side'] == side]
         values = [score_detections(subset, iou_threshold=t) for t in np.linspace(.5, .95, 10)]
         by_side[side] = {'frames': len(subset), 'map50': values[0]['map_at_iou_threshold'],
-                         'map50_95': float(np.mean([v['map_at_iou_threshold'] for v in values])),
+                         'map50_95': (float(np.mean([v['map_at_iou_threshold'] for v in values]))
+                                      if values[0]['map_at_iou_threshold'] is not None else None),
                          'tracking': sum_tracking(subset)}
     point['by_camera_side'] = by_side
     # GT条件分层：匹配其他分层GT的预测忽略；无法归属遮挡状态的背景FP共享且显式标记。
@@ -113,7 +114,7 @@ def overlay(rgb, row, detections, directory, index, confidence=.25):
     image.save(directory/f'检测叠加_{row["domain"]}_{index:04d}.png')
 
 
-def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=None):
+def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=None, retain_zero_area=False):
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError('N17验证必须使用本机CUDA')
@@ -159,12 +160,21 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
                                        imgsz=e['imgsz'], predict_kwargs={'classes': list(class_map), 'quantize': 16 if e['half'] else 32,
                                        'iou': e['iou_nms'], 'max_det': e['max_det'], 'nms': not model_cfg['end2end']})
         result['postprocessing'] = 'end2end_nms_false' if model_cfg['end2end'] else 'standard_nms'
+        def predict(frame, **metadata):
+            if retain_zero_area:
+                return detector.detect_for_scoring(frame, **metadata)
+            strict = detector.detect(frame, **metadata)
+            return strict, strict.items
+
+        if retain_zero_area:
+            result['zero_area_policy'] = dict(geometry='raw_xyxy', scoring_iou=0, byte_track_input=False,
+                                              count=0, operating_false_positives=0)
         from PIL import Image
         rgb = np.asarray(Image.open(rows[0]['image']).convert('RGB'))
         for _ in range(e['warmup_frames']):
             if forward_audit is not None:
                 forward_audit.begin('warmup')
-            warm = detector.detect(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
+            warm, _ = predict(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
             if warm.status == 'error':
                 raise RuntimeError(warm.error_message)
             if forward_audit is not None:
@@ -190,7 +200,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             if forward_audit is not None:
                 forward_audit.begin('model_val')
             t0 = time.perf_counter()
-            det = detector.detect(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
+            det, scored = predict(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
             torch.cuda.synchronize()
             t1 = time.perf_counter()
             tracks = tracker.track(det, row['timestamp_s'])
@@ -201,21 +211,29 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             if det.status == 'error':
                 errors.append({'key': row['key'], 'error': det.error_message})
             meta = (('camera_side',row['camera_side']), ('namespace',ns.key))
-            frame = MetricFrame(row['key'], gt_from_row(row), det.items, tracks, meta)
+            frame = MetricFrame(row['key'], gt_from_row(row), scored, tracks, meta)
             by_domain[row['domain']].append(frame)
-            append_json(root/'逐帧预测跟踪与计时.jsonl',
-                        dict(key=row['key'], domain=row['domain'], status=det.status, error=det.error_message,
-                             detections=[asdict(d) for d in det.items], tracks=[asdict(t) for t in tracks], **timing))
+            record = dict(key=row['key'], domain=row['domain'], status='ok' if scored else det.status,
+                          error=det.error_message, detections=[asdict(d) for d in scored],
+                          tracks=[asdict(t) for t in tracks], **timing)
+            if retain_zero_area:
+                indices = [i for i, p in enumerate(scored) if isinstance(p, ZeroAreaPrediction)]
+                operating_fp = sum(scored[i].score >= e['confidence_operating'] for i in indices)
+                record.update(zero_area_prediction_indices=indices, zero_area_operating_fp=operating_fp,
+                              tracking_input_count=len(det.items), tracking_input_status=det.status)
+                result['zero_area_policy']['count'] += len(indices)
+                result['zero_area_policy']['operating_false_positives'] += operating_fp
+            append_json(root/'逐帧预测跟踪与计时.jsonl', record)
             if forward_audit is not None:
                 if det.status == 'error':
                     raise RuntimeError(det.error_message)
                 forward_audit.finish()
             if visualized[(row['domain'],row['camera_side'])] < 2:
-                overlay(rgb, row, det.items, root, index, e['confidence_operating'])
+                overlay(rgb, row, scored, root, index, e['confidence_operating'])
                 visualized[(row['domain'],row['camera_side'])] += 1
-            _, missed, _ = _match(frame.ground_truth, tuple(p for p in det.items if p.score >= e['confidence_operating']), .5)
+            _, missed, _ = _match(frame.ground_truth, tuple(p for p in scored if p.score >= e['confidence_operating']), .5)
             if missed and visualized[(row['domain'],'failure')] < 2:
-                overlay(rgb, row, det.items, root, index, e['confidence_operating'])
+                overlay(rgb, row, scored, root, index, e['confidence_operating'])
                 append_json(root/'漏检样例索引.jsonl', {'key':row['key'], 'gt_count':len(row['gt']),
                             'false_negative_count':len(missed), 'image_sha256':row['image_sha256'],
                             'file':f'检测叠加_{row["domain"]}_{index:04d}.png'})
@@ -235,7 +253,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
         result.update(status='completed' if not errors else 'failed', finished_at=now(), errors=errors,
                       actual_frames=sum(len(f) for f in by_domain.values()), domains=domains,
                       peak_gpu_allocated_mib=torch.cuda.max_memory_allocated()/2**20,
-                      spd_recall={c: domains['SPD']['by_class'][c]['recall'] for c in cfg['gates']['minimum_recall_iou50']},
+                      spd_recall={c: domains['SPD']['by_class'].get(c, {}).get('recall') for c in cfg['gates']['minimum_recall_iou50']},
                       carla_empty_frame_fp=domains['CARLA']['false_positives_per_empty_frame'],
                       detector_p95_ms=max(d['latency']['detector_ms']['p95'] for d in domains.values()))
         write_json(root/'验证指标.json', result)

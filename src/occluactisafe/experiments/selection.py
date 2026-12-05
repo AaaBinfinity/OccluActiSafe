@@ -56,9 +56,11 @@ def family_candidates(runs, seeds):
                    member_ids=[r['candidate_id'] for r in items], seed_count=len(valid))
         if valid:
             classes = ('vehicle','pedestrian','cyclist')
-            row.update(spd_recall={c: min(r['spd_recall'][c] for r in valid) for c in classes},
-                       mean_spd_recall={c: sum(r['spd_recall'][c] for r in valid)/len(valid) for c in classes},
-                       macro_recall_mean=sum(sum(r['spd_recall'][c] for c in classes)/3 for r in valid)/len(valid),
+            values = {c: [r['spd_recall'].get(c) for r in valid] for c in classes}
+            row.update(spd_recall={c: min(v) if None not in v else None for c,v in values.items()},
+                       mean_spd_recall={c: sum(v)/len(v) if None not in v else None for c,v in values.items()},
+                       macro_recall_mean=(sum(sum(r['spd_recall'][c] for c in classes)/3 for r in valid)/len(valid)
+                                          if all(None not in v for v in values.values()) else None),
                        carla_empty_frame_fp=max(r['carla_empty_frame_fp'] for r in valid),
                        detector_p95_ms=max(r['detector_p95_ms'] for r in valid),
                        parameter_count=max(r['parameter_count'] for r in valid))
