@@ -155,6 +155,18 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
         require(json.loads(previous["batch_target_indices"]) == json.loads(current["batch_target_indices"]),
                 f"N07 和 N20 实测批次顺序不同：种子 {seed} 第 {i+1} 步")
     updates["n07_batches_with_identical_measured_order"] = len(ref_steps)
+    if manifest.get("resume"):
+        checkpoint = Path(manifest["resume"])
+        old_result = read(checkpoint.parent / "result.json")
+        prefix = table(checkpoint.parent / "step_metrics.csv")
+        require(checkpoint.name == "latest.pt" and old_result["status"] == "paused" and
+                old_result["seed"] == seed and file_sha(checkpoint) == old_result["latest_sha256"],
+                "恢复来源或原中断的检查点 SHA 不符")
+        require(len(prefix) == old_result["steps"] and prefix == raw_steps[:len(prefix)] and len(prefix) < len(raw_steps),
+                "恢复点之前的逐步日志新增、丢失或改写")
+        updates["resume"] = {"checkpoint_sha256": old_result["latest_sha256"], "prior_logged_updates": len(prefix),
+                             "first_new_step": int(raw_steps[len(prefix)]["global_step"]),
+                             "identical_inherited_target_exposures": sum(int(r["target_count"]) for r in prefix)}
     require(updates["step_log_prefix_sha256"] == result["step_log_prefix_sha256"], "逐步指标前缀哈希不同")
     require(0 < result["peak_allocated_bytes"] <= result["peak_reserved_bytes"] <=
             contract["budget"]["max_gpu_allocator_mib"] * 1024**2 and
