@@ -54,7 +54,8 @@ def cv_predict(z, p, dt, sigma_a=(1., 1.)):
     f = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=np.float64)
     g = np.array([[dt * dt / 2, 0], [0, dt * dt / 2], [dt, 0], [0, dt]], dtype=np.float64)
     q = g @ np.diag(np.square(sigma)) @ g.T
-    return vector(f @ z), covariance(f @ p @ f.T + q)
+    predicted = f @ p @ f.T + q
+    return vector(f @ z), covariance((predicted + predicted.T) * .5)
 
 
 def position_update(z, p, measurement, r):
@@ -67,7 +68,17 @@ def position_update(z, p, measurement, r):
     k = np.linalg.solve(s, (p @ h.T).T).T
     residual = y - h @ z
     a = np.eye(4) - k @ h
-    return vector(z + k @ residual), covariance(a @ p @ a.T + k @ r @ k.T)
+    # 地平线附近的像素测量可高度各向异性。先分解再构造 Joseph 形式的
+    # Gram 矩阵，避免两次普通矩阵乘法的舍入差使对称协方差失去对称性。
+    try:
+        prior_root = np.linalg.cholesky(p)
+    except np.linalg.LinAlgError:
+        # 输入已通过半正定检查，零特征值对应合法的确定性方向。
+        values, axes = np.linalg.eigh(p)
+        prior_root = axes * np.sqrt(np.maximum(values, 0.))
+    factors = np.column_stack((a @ prior_root, k @ np.linalg.cholesky(r)))
+    posterior = factors @ factors.T
+    return vector(z + k @ residual), covariance(posterior)
 
 
 def measurement_covariance(track: SourceTrack, config: FilterConfig):

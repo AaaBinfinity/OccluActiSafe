@@ -73,6 +73,20 @@ class KalmanTests(unittest.TestCase):
             self.assertGreaterEqual(np.linalg.eigvalsh(p)[0], -1e-8)
         with self.assertRaises(ValueError): position_update(z, p, [0, 0], np.zeros((2, 2)))
 
+    def test_joseph_update_with_anisotropic_projection_uncertainty(self):
+        rng = np.random.default_rng(5)
+        basis, sensor = rng.normal(size=(4, 3)), rng.normal(size=(2, 2))
+        prior = (basis * [1e9, 3., 1.]) @ basis.T + np.eye(4)
+        measured = (sensor * [1e8, 1.]) @ sensor.T + np.eye(2)
+        prior, measured = (prior + prior.T) / 2, (measured + measured.T) / 2
+        state, posterior = position_update(np.zeros(4), prior, [3., 3.], measured)
+        np.testing.assert_array_equal(posterior, posterior.T)
+        self.assertTrue(np.isfinite(state).all())
+        self.assertGreaterEqual(np.linalg.eigvalsh(posterior)[0], 0.)
+        measured[0, 1] += .01
+        with self.assertRaisesRegex(ValueError, "协方差不对称"):
+            position_update(np.zeros(4), prior, [3., 3.], measured)
+
     def test_unknown_r_velocity_masks_and_explicit_covariance_floor(self):
         cfg = FilterConfig()
         tr = track(vx=None, vy=None)
