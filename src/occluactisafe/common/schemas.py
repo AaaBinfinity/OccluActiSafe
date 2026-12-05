@@ -213,11 +213,11 @@ class SourceTrack(Record):
                                    _time(self.clock_domain, self.last_seen_time),
                                    _time(self.clock_domain, self.state_time),
                                    _time(self.clock_domain, self.source_available_time))
-        if self.category not in ("vehicle", "pedestrian", "cyclist", "unknown"):
+        if self.category not in ("vehicle", "pedestrian", "cyclist", "vulnerable_road_user", "unknown"):
             raise ContractError("未知目标类别")
         if self.role not in ("ego", "target"):
             raise ContractError("role 必须区分 ego 与 target")
-        if self.reference_point not in ("geometric_center", "rear_axle"):
+        if self.reference_point not in ("geometric_center", "rear_axle", "bbox_ground_contact"):
             raise ContractError("未知状态参考点")
         if self.state_valid_mask != (self.x is not None and self.y is not None):
             raise ContractError("state_valid_mask 与位置可空字段不一致")
