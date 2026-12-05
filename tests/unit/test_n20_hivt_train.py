@@ -90,6 +90,22 @@ class TestHiVTTrain(unittest.TestCase):
             self.assertEqual(torch.load(root / "latest.pt", weights_only=True)["progress"]["steps"], 1)
             self.assertFalse((root / "result.json").exists())
 
+    def test_empty_supervision_never_updates_and_keeps_denominator(self):
+        class EmptyLabels(TinyBank):
+            def labels(self, ids):
+                truth, mask = super().labels(ids)
+                return np.full_like(truth, np.nan), np.zeros_like(mask)
+
+        data = EmptyLabels()
+        with TemporaryDirectory() as tmp, patch.object(ht, "render"), patch.object(torch.optim.AdamW, "step") as step:
+            seed_dir = Path(tmp) / "seed_17"
+            with self.assertRaisesRegex(ValueError, "已跳过优化"):
+                ht.train_seed(settings(), data, TinyBank(), TinyModel, seed_dir, torch.device("cpu"), contract())
+            step.assert_not_called()
+            skip = json.loads((seed_dir / "无监督批次.json").read_bytes())
+            self.assertEqual((skip["optimizer_updates"], skip["valid_future_steps"], len(skip["target_indices"])), (0, 0, 3))
+            self.assertEqual(torch.load(seed_dir / "latest.pt", weights_only=True)["progress"]["steps"], 0)
+
     def test_resume_reproduces_parameters_optimizer_rng_and_export(self):
         bank = TinyBank()
         with TemporaryDirectory() as tmp, patch.object(ht, "render"):

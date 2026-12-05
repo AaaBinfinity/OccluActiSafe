@@ -74,11 +74,11 @@ def check_bank(train, val, expected_sha256):
     return {"cache_sha256": train.cache_sha256, "train_targets": len(train), "validation_targets": len(val)}
 
 
-def forward_targets(model, bank, indices):
+def forward_targets(model, bank, indices, *, require_complete=True):
     batch = bank.inputs(indices)
     # N04 原点只在网外做坐标还原。forward 的历史、图与静态道路绝不接收未来。
     output = model(batch)
-    if output.valid.shape != (len(indices),) or not torch.all(output.valid) or not torch.isfinite(output.xy).all() or not torch.isfinite(output.logits).all():
+    if output.valid.shape != (len(indices),) or (require_complete and not torch.all(output.valid)) or not torch.isfinite(output.xy).all() or not torch.isfinite(output.logits).all():
         raise ValueError("完整监督目标出现无效预测或非有限输出")
     if output.logits.shape != (len(indices), model.num_modes) or output.xy.shape != (
             len(indices), model.num_modes, model.future_steps, 2):
@@ -88,10 +88,12 @@ def forward_targets(model, bank, indices):
 
 def update(model, optimizer, data, ids, cfg, device):
     optimizer.zero_grad(set_to_none=True)
-    output, origin = forward_targets(model, data, ids)
+    output, origin = forward_targets(model, data, ids, require_complete=False)
     truth, mask = data.labels(ids)
     relative = torch.as_tensor(truth - origin[:, None], dtype=output.xy.dtype, device=device)
-    mask = torch.as_tensor(mask, dtype=torch.bool, device=device)
+    mask = torch.as_tensor(mask, dtype=torch.bool, device=device) & output.valid[:, None]
+    if not bool(mask.any()):
+        return None
     if not bool(mask.all()):
         raise ValueError("N07 的50点完整监督清单含缺测标签")
     terms = model.loss(output, relative, mask)
@@ -231,6 +233,12 @@ def train_seed(cfg, train, val, model_factory, directory, device, contract, *, r
                 tick = time.perf_counter()
                 active_batch_size = len(ids)
                 values = update(model, optimizer, train, ids, cfg, device)
+                if values is None:
+                    active_batch_size = 0
+                    write_json(directory / "无监督批次.json", {"epoch": epoch + 1, "batch_index": bi + 1,
+                               "target_indices": ids.tolist(), "valid_future_steps": 0, "optimizer_updates": 0,
+                               "updates_before_batch": progress["steps"]})
+                    raise ValueError("无监督批次已跳过优化；实际样本与冻结的完整监督分母不符")
                 if device.type == "cuda":
                     torch.cuda.synchronize(device)
                 step = progress["steps"] + 1
