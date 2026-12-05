@@ -1,5 +1,6 @@
 """N17真实RGB验证与统一离线指标；模型输入无GT。"""
 from collections import defaultdict
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 import json
@@ -17,6 +18,7 @@ from occluactisafe.evaluation.detection_metrics import (
 from occluactisafe.perception.types import TrackNamespace, ZeroAreaPrediction
 from occluactisafe.perception.tracker import ByteTrack, ByteTrackConfig
 from occluactisafe.perception.adapters.ultralytics import UltralyticsDetector
+from occluactisafe.perception.operating_point import CalibratedDetector
 from .detector_data import load_index
 from .run_store import sha256, read_json, write_json, append_json, now, manifest
 from .selection import select_detector, family_candidates
@@ -41,9 +43,16 @@ def sum_tracking(frames):
     return total
 
 
-def metric_summary(frames, operating_confidence):
-    operating = [MetricFrame(f.frame_id, f.ground_truth,
-                             tuple(p for p in f.detections if p.score >= operating_confidence), f.tracks, f.metadata)
+def metric_summary(frames, operating_confidence, *, operating_indices=None):
+    # 条件分层保留原始预测对象。按帧引用实际执行的操作点判定，AP 仍用全部保留预测。
+    accepted = None if operating_indices is None else {
+        f.frame_id: {id(f.detections[i]) for i in operating_indices[f.frame_id]} for f in frames}
+    def select(frame):
+        if accepted is None:
+            return tuple(p for p in frame.detections if p.score >= operating_confidence)
+        ids = accepted[frame.frame_id]
+        return tuple(p for p in frame.detections if id(p) in ids)
+    operating = [MetricFrame(f.frame_id, f.ground_truth, select(f), f.tracks, f.metadata)
                  for f in frames]
     point = score_detections(operating)
     aps = [score_detections(frames, iou_threshold=t) for t in np.linspace(.5, .95, 10)]
@@ -82,8 +91,7 @@ def metric_summary(frames, operating_confidence):
                                and (field != 'class_id' or t.class_id == value))
                 subset.append(MetricFrame(f.frame_id, gt, det, tracks, f.metadata))
             ap = score_detections(subset)
-            op = score_detections([MetricFrame(f.frame_id, f.ground_truth,
-                                               tuple(p for p in f.detections if p.score >= operating_confidence)) for f in subset])
+            op = score_detections([MetricFrame(f.frame_id, f.ground_truth, select(f)) for f in subset])
             conditional[field][value] = {'gt': op['ground_truth_count'], 'tp': op['tp'], 'fp': op['fp'],
                                          'fn': op['fn'], 'recall': op['recall'],
                                          'ap50_gt_conditioned': ap['map_at_iou_threshold'],
@@ -97,7 +105,7 @@ def metric_summary(frames, operating_confidence):
     return point
 
 
-def overlay(rgb, row, detections, directory, index, confidence=.25):
+def overlay(rgb, row, detections, directory, index, confidence=.25, *, operating_label=None):
     from PIL import Image, ImageDraw, ImageFont
     image = Image.fromarray(rgb)
     draw = ImageDraw.Draw(image)
@@ -109,12 +117,14 @@ def overlay(rgb, row, detections, directory, index, confidence=.25):
         if pred.score >= confidence:
             draw.rectangle(pred.xyxy, outline=(0,255,120), width=2)
     draw.rectangle((5,5,1100,85), fill='black')
-    draw.text((12,10), f"真实检测结果 | 红色GT，绿色预测(score≥{confidence:g}) | {row['domain']} {row['camera_side']}", font=font, fill='white')
+    label = operating_label or f'score≥{confidence:g}'
+    draw.text((12,10), f"真实检测结果 | 红色GT，绿色预测({label}) | {row['domain']} {row['camera_side']}", font=font, fill='white')
     draw.text((12,45), f"帧 {row['frame_id']} | GT={len(row['gt'])} 预测={sum(d.score >= confidence for d in detections)}", font=font, fill='white')
     image.save(directory/f'检测叠加_{row["domain"]}_{index:04d}.png')
 
 
-def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=None, retain_zero_area=False):
+def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=None, retain_zero_area=False,
+                 operating_policy=None):
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError('N17验证必须使用本机CUDA')
@@ -144,6 +154,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
                   gpu_uuid=str(getattr(torch.cuda.get_device_properties(device),'uuid','unknown')))
     result.pop('protected_files')
     write_json(root/'评测状态.json', result)
+    backend_stack = ExitStack()
     try:
         model = YOLO(str(weights))
         result['parameter_count'] = sum(p.numel() for p in model.model.parameters())
@@ -160,11 +171,26 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
                                        imgsz=e['imgsz'], predict_kwargs={'classes': list(class_map), 'quantize': 16 if e['half'] else 32,
                                        'iou': e['iou_nms'], 'max_det': e['max_det'], 'nms': not model_cfg['end2end']})
         result['postprocessing'] = 'end2end_nms_false' if model_cfg['end2end'] else 'standard_nms'
+        calibrated = None
+        if operating_policy is not None:
+            if not retain_zero_area:
+                raise ValueError('校准运行必须完整保留原始预测')
+            from occluactisafe.perception.nms_backend import locked_nms_backend
+            result['actual_nms'] = backend_stack.enter_context(locked_nms_backend(cfg['operating_protocol']['nms_backend']))
+            calibrated = CalibratedDetector(detector, operating_policy)
+            result['operating_point'] = dict(thresholds=operating_policy.thresholds,
+                                             calibration_sha256=cfg['operating_protocol']['calibration_sha256'],
+                                             algorithm_sha256=cfg['operating_protocol']['algorithm_sha256'],
+                                             ranking='raw', tracking='raw_positive_area', timed_in_detector=True)
         def predict(frame, **metadata):
+            if calibrated is not None:
+                result_frame = calibrated.predict(frame, **metadata)
+                return result_frame.tracking_input, result_frame.raw, result_frame.operating_indices
             if retain_zero_area:
-                return detector.detect_for_scoring(frame, **metadata)
+                strict, raw = detector.detect_for_scoring(frame, **metadata)
+                return strict, raw, None
             strict = detector.detect(frame, **metadata)
-            return strict, strict.items
+            return strict, strict.items, None
 
         if retain_zero_area:
             result['zero_area_policy'] = dict(geometry='raw_xyxy', scoring_iou=0, byte_track_input=False,
@@ -174,7 +200,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
         for _ in range(e['warmup_frames']):
             if forward_audit is not None:
                 forward_audit.begin('warmup')
-            warm, _ = predict(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
+            warm, _, _ = predict(rgb, frame_id='warmup', timestamp_s=0, namespace=TrackNamespace(**rows[0]['namespace']))
             if warm.status == 'error':
                 raise RuntimeError(warm.error_message)
             if forward_audit is not None:
@@ -186,6 +212,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
         tracker = ByteTrack(ByteTrackConfig())
         result['tracker_config'] = asdict(ByteTrackConfig())
         by_domain, timings = defaultdict(list), defaultdict(list)
+        chosen_by_domain = defaultdict(dict)
         errors = []
         visualized = defaultdict(int)
         for index, row in enumerate(rows):
@@ -200,7 +227,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             if forward_audit is not None:
                 forward_audit.begin('model_val')
             t0 = time.perf_counter()
-            det, scored = predict(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
+            det, scored, chosen = predict(rgb, frame_id=row['frame_id'], timestamp_s=row['timestamp_s'], namespace=ns)
             torch.cuda.synchronize()
             t1 = time.perf_counter()
             tracks = tracker.track(det, row['timestamp_s'])
@@ -216,9 +243,17 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
             record = dict(key=row['key'], domain=row['domain'], status='ok' if scored else det.status,
                           error=det.error_message, detections=[asdict(d) for d in scored],
                           tracks=[asdict(t) for t in tracks], **timing)
+            if chosen is None:
+                op = tuple(p for p in scored if p.score >= e['confidence_operating'])
+                overlay_kwargs = dict(confidence=e['confidence_operating'])
+            else:
+                chosen_by_domain[row['domain']][row['key']] = chosen
+                record['operating_indices'] = chosen
+                op = tuple(scored[i] for i in chosen)
+                overlay_kwargs = dict(confidence=0, operating_label=f"车辆≥{operating_policy.vehicle_threshold:g}，其他≥0.15")
             if retain_zero_area:
                 indices = [i for i, p in enumerate(scored) if isinstance(p, ZeroAreaPrediction)]
-                operating_fp = sum(scored[i].score >= e['confidence_operating'] for i in indices)
+                operating_fp = sum(isinstance(p, ZeroAreaPrediction) for p in op)
                 record.update(zero_area_prediction_indices=indices, zero_area_operating_fp=operating_fp,
                               tracking_input_count=len(det.items), tracking_input_status=det.status)
                 result['zero_area_policy']['count'] += len(indices)
@@ -229,11 +264,11 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
                     raise RuntimeError(det.error_message)
                 forward_audit.finish()
             if visualized[(row['domain'],row['camera_side'])] < 2:
-                overlay(rgb, row, scored, root, index, e['confidence_operating'])
+                overlay(rgb, row, op, root, index, **overlay_kwargs)
                 visualized[(row['domain'],row['camera_side'])] += 1
-            _, missed, _ = _match(frame.ground_truth, tuple(p for p in scored if p.score >= e['confidence_operating']), .5)
+            _, missed, _ = _match(frame.ground_truth, op, .5)
             if missed and visualized[(row['domain'],'failure')] < 2:
-                overlay(rgb, row, scored, root, index, e['confidence_operating'])
+                overlay(rgb, row, op, root, index, **overlay_kwargs)
                 append_json(root/'漏检样例索引.jsonl', {'key':row['key'], 'gt_count':len(row['gt']),
                             'false_negative_count':len(missed), 'image_sha256':row['image_sha256'],
                             'file':f'检测叠加_{row["domain"]}_{index:04d}.png'})
@@ -243,9 +278,16 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
         if forward_audit is not None:
             forward_audit.verify_complete()
             result['forward_budget'] = forward_audit.report()
+        if calibrated is not None:
+            calls = result['actual_nms']
+            total = len(rows) + e['warmup_frames']
+            if calls['postprocess_calls'] != total or not 0 < calls['kernel_calls'] <= total:
+                raise ValueError('逐帧 NMS 调用数与预热及评分分母不同')
+            backend_stack.close()
         domains = {}
         for domain, frames in by_domain.items():
-            domains[domain] = metric_summary(frames, e['confidence_operating'])
+            domains[domain] = metric_summary(frames, e['confidence_operating'],
+                                             operating_indices=chosen_by_domain.get(domain))
             domains[domain]['latency'] = {name: {'p50': float(np.percentile([r[name] for r in timings[domain]],50)),
                                                'p95': float(np.percentile([r[name] for r in timings[domain]],95)),
                                                'count': len(timings[domain]), 'unit': 'ms'}
@@ -264,6 +306,7 @@ def evaluate_one(cfg, model_cfg, weights, stage, seed, root, *, forward_audit=No
         result.update(status='failed', finished_at=now(), error=repr(exc))
         raise
     finally:
+        backend_stack.close()
         if forward_audit is not None:
             result['forward_budget'] = forward_audit.report()
             forward_audit.close()

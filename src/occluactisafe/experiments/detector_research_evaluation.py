@@ -195,7 +195,7 @@ def authorize_zero_area_retry(directory, name, weight_sha, cfg):
                         previous_predictions_sha256=sha256(first/'逐帧预测跟踪与计时.jsonl')))
 
 
-def evaluate_arm(directory, cfg, model, name, weight, digest, count):
+def evaluate_arm(directory, cfg, model, name, weight, digest, count, *, operating_policy=None):
     arm = arm_directory(directory, name)
     if arm != directory/name:
         authorize_zero_area_retry(directory, name, digest, cfg)
@@ -213,8 +213,9 @@ def evaluate_arm(directory, cfg, model, name, weight, digest, count):
         require(not arm.exists() and not counter_path.exists(), f'已有未完成的评分尝试，不能自动重放 {arm}')
         counter = ForwardBudget(cfg['evaluation']['imgsz'], counter_path,
                                 scored_frames=count, official_coco=official)
+        options = {} if operating_policy is None else {'operating_policy': operating_policy}
         evaluate_one(cfg, model, weight, 'pretrained' if official else 'finetuned', seed, arm,
-                     forward_audit=counter, retain_zero_area=True)
+                     forward_audit=counter, retain_zero_area=True, **options)
         counter.verify_complete()
         freeze(receipt, dict(weight_sha256=digest, files={p.name:sha256(p) for p in paths}))
     record = read_json(paths[0])
@@ -224,6 +225,15 @@ def evaluate_arm(directory, cfg, model, name, weight, digest, count):
             and record['config_sha256'] == cfg['_config_sha256'] and record['family'] == model['family']
             and record['forward_budget']['observed_forward_starts'] == {'warmup':20, 'model_val':count},
             '既有评分身份、输出、前向计数或数据不符')
+    if operating_policy is not None:
+        point, protocol = record['operating_point'], cfg['operating_protocol']
+        require(point['thresholds'] == operating_policy.thresholds == protocol['thresholds']
+                and record['actual_nms']['backend'] == protocol['nms_backend']
+                and record['actual_nms']['postprocess_calls'] == count + 20 and 0 < record['actual_nms']['kernel_calls'] <= count + 20
+                and point['calibration_sha256'] == protocol['calibration_sha256']
+                and point['algorithm_sha256'] == record['source_fingerprint_sha256'] == protocol['algorithm_sha256']
+                and point['timed_in_detector'] is True and point['ranking'] == 'raw'
+                and point['tracking'] == 'raw_positive_area', '实际推理与冻结校准算子不符')
     return record
 
 
@@ -301,10 +311,10 @@ def draw_research_scores(directory, results):
                 source_metrics={k:sha256(arm_directory(directory,k)/'验证指标.json') for k in results}, images=outputs))
 
 
-def run(args):
+def run(args, *, calibration=None):
     node = ROOT.absolute()
     study = args.study.absolute()
-    require(study.is_relative_to(node/'02_运行产物'/STUDY) and study.name == 'evaluation',
+    require(study.is_relative_to(node/'02_运行产物'/STUDY) and study.name == ('evaluation_v21' if calibration else 'evaluation'),
             '研究评分须写入本次专项的独立轮次目录')
     model = next(m for m in expanded_models(['n','x']) if m['family'] == args.model)
     official = args.official or Path(runpy.run_path(str(Path(__file__).resolve().parents[3]/
@@ -333,6 +343,14 @@ def run(args):
     require(split_sha == sha256(split_file) and confirm_sha == sha256(confirm_file), '读取划分时发生变化')
     paths = args.weights or [study.parent/f'seed_{s}'/args.model/f'seed_{s}/训练/weights/best.pt' for s in seeds]
     hashes = {} if baseline_only else weight_identity(study, model, split_sha, official_sha, paths, seeds)
+    policy, protocol = None, None
+    if calibration is not None:
+        from .detector_calibrated_evaluation import ROUND, load_profile
+        require(phase in ('dev','confirm') and args.model == 'YOLO11n' and not baseline_only and not retry
+                and args.probe_seed is None and study == node/'02_运行产物'/STUDY/ROUND/'evaluation_v21',
+                'V2.1 须使用固定目录、原三份权重及完整四臂开发或确认')
+        policy, protocol = load_profile(*calibration, hashes)
+    arm_options = {'operating_policy': policy} if policy is not None else {}
     device_lock = node/'.gpu_0.lock'
     directory = study/phase
     with execution_lock(device_lock):
@@ -343,10 +361,15 @@ def run(args):
             # 核对开发原始评分和判定，避免仅修改摘要触发确认。
             check_decisions(study/'dev', dev)
             promote(dev, hashes, split_sha, confirm_sha, official_sha, args.model)
+            require(dev.get('operating_protocol') == protocol, '确认的校准谱或算子与开发版本不符')
             release = dict(model=args.model, weights=hashes, development_sha256=sha256(dev_path),
                            study=str(study), split_sha256=split_sha, confirmation_sha256=confirm_sha,
                            size=1280, confidence=.15, role='研究确认', holdout=HOLDOUT)
-            freeze(node/'03_验收证据'/STUDY/'路口一次确认冻结.json', release)
+            if protocol is not None:
+                release['operating_protocol'] = protocol
+            ticket = node/'03_验收证据'/STUDY/'路口一次确认冻结.json'
+            require(ticket.exists() or not directory.exists(), '已有确认目录缺少原始冻结票据')
+            freeze(ticket, release)
         rows = evaluation_rows(index, keys, confirmation, phase)
         counts = dict(Counter(r['domain'] for r in rows))
         snapshot = write_snapshot(directory/'验证数据元信息', rows)
@@ -354,16 +377,20 @@ def run(args):
         require(cfg['_config_sha256'] == BASE, '原 V1 评测配置被修改')
         cfg['evaluation'].update(imgsz=960 if phase == 'v1' else 1280, confidence_operating=.25 if phase == 'v1' else .15)
         cfg.update(output_root=str(node), device=0, dataset_snapshot=snapshot)
+        if protocol is not None:
+            cfg['operating_protocol'] = protocol
         config_path = directory/'冻结评测配置.json'
         freeze(config_path, {k:v for k,v in cfg.items() if not k.startswith('_')})
         cfg['_config_sha256'] = sha256(config_path)
         contract = dict(phase=phase, model=args.model, split_sha256=split_sha, confirmation_sha256=confirm_sha,
                         official_sha256=official_sha, counts=counts, config_sha256=cfg['_config_sha256'],
                         frozen_confirmation=release)
+        if protocol is not None:
+            contract['operating_protocol'] = protocol
         freeze(directory/'评测条件.json', contract)
         result = {}
         if phase != 'v1':
-            result['official'] = evaluate_arm(directory, cfg, model, 'official', official, official_sha, len(rows))
+            result['official'] = evaluate_arm(directory, cfg, model, 'official', official, official_sha, len(rows), **arm_options)
         if baseline_only:
             return directory/'official/验证指标.json'
         if args.probe_seed is None:
@@ -371,7 +398,7 @@ def run(args):
         for name, path in zip(hashes, paths):
             if retry:
                 authorize_zero_area_retry(directory, name, hashes[name], cfg)
-            result[name] = evaluate_arm(directory, cfg, model, name, path, hashes[name], len(rows))
+            result[name] = evaluate_arm(directory, cfg, model, name, path, hashes[name], len(rows), **arm_options)
         if phase == 'v1':
             members = family_candidates(list(result.values()), SEEDS)
             decision = select_detector(members, cfg['gates'])
@@ -404,6 +431,13 @@ def check_decisions(directory, summary):
         record = read_json(path)
         expected = summary['official_sha256'] if name == 'official' else summary['weights'][name]
         require(record['weight_sha256'] == expected, '开发评分权重不符')
+        if 'operating_protocol' in summary:
+            protocol, point = summary['operating_protocol'], record['operating_point']
+            require(record['config_sha256'] == summary['config_sha256'] and point['timed_in_detector'] is True
+                    and record['actual_nms']['backend'] == protocol['nms_backend']
+                    and point['thresholds'] == protocol['thresholds'] and point['calibration_sha256'] == protocol['calibration_sha256']
+                    and point['algorithm_sha256'] == record['source_fingerprint_sha256'] == protocol['algorithm_sha256'],
+                    '开发实际使用的车辆操作点与阶段结果不符')
         metrics[name] = record
     recomputed = {k:research_gate(metrics[k],metrics['official']) for k in metrics if k != 'official'}
     require(recomputed == summary['decisions'], '开发准入判定未能复算')
