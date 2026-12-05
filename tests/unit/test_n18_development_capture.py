@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 import unittest
 
-from occluactisafe.simulation.n18_capture import FRAMES, MAP, SCENES, optical_metadata
+import numpy as np
+
+from occluactisafe.simulation.n18_capture import FRAMES, MAP, SCENES, optical_metadata, verify_view_motion
 
 
 class DevelopmentCapture(unittest.TestCase):
@@ -25,3 +27,13 @@ class DevelopmentCapture(unittest.TestCase):
         snapshot.timestamp.elapsed_seconds += .05
         with self.assertRaises(ValueError):
             optical_metadata(image,snapshot)
+
+    def test_stalled_mobile_view_fails_while_fixed_camera_holds(self):
+        frames = [{"side":side,"camera_to_carla_world":np.eye(4)} for i in range(FRAMES) for side in ("车端","路侧")]
+        with self.assertRaisesRegex(ValueError,"车端实际曝光位姿"):
+            verify_view_motion(frames)
+        for i,row in enumerate(frames[::2]):
+            row["camera_to_carla_world"][0,3] = i*.35
+        result = verify_view_motion(frames)
+        self.assertAlmostEqual(result["车端"]["end_to_end_m"], 2.45)
+        self.assertEqual(result["路侧"]["end_to_end_m"], 0.)

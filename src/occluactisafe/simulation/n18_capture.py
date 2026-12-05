@@ -16,6 +16,7 @@ WIDTH, HEIGHT = 1920, 1080
 K = [[960., 0., 960.], [0., 960., 540.], [0., 0., 1.]]
 SCENES = (("近车远行人", 14., 30.), ("远车近行人", 30., 14.))
 FRAMES = 8
+EGO_METERS_PER_SAMPLE = .35
 
 
 def write_json(path, value):
@@ -27,6 +28,22 @@ def optical_metadata(image, snapshot):
         raise ValueError("图像与 CARLA 快照不在同一采集时刻")
     return {"frame": image.frame, "capture_s": image.timestamp, "width": image.width, "height": image.height,
             "K": K, "source": "carla.SensorData.transform", "camera_to_carla_world": image.transform.get_matrix()}
+
+
+def verify_view_motion(frames):
+    evidence = {}
+    for side in ("车端","路侧"):
+        positions = [np.asarray(row["camera_to_carla_world"])[:2,3] for row in frames if row["side"]==side]
+        if len(positions) != FRAMES:
+            raise ValueError("双侧采样帧数不符")
+        displacements = np.linalg.norm(np.diff(positions,axis=0),axis=1)
+        expected = EGO_METERS_PER_SAMPLE if side == "车端" else 0.
+        evidence[side] = {"step_displacements_m":displacements.tolist(),"expected_step_m":expected,
+                         "end_to_end_m":float(np.linalg.norm(positions[-1]-positions[0]))}
+        tolerance = .03 if side == "车端" else .001
+        if not np.allclose(displacements,expected,atol=tolerance,rtol=0.):
+            raise ValueError(f"{side}实际曝光位姿增量不满足采集契约：{evidence[side]}")
+    return evidence
 
 
 def footprint(carla, actor, snapshot):
@@ -129,8 +146,13 @@ def _scene(carla, world, client, port, root, name, car_distance, person_distance
                 controls.append([p.x,-p.y,p.z])
         write_json(online/"本地道路静态标定点.json",controls)
         rgb_index, truth_index = [], []
-        ego.apply_control(carla.VehicleControl(throttle=.26))
+        # 附着相机走显式的地图内采样轨迹，使每帧不同位姿可核验。此采集不测动力学或控制。
+        anchor = ego.get_transform()
+        forward = anchor.get_forward_vector()
+        ego.set_simulate_physics(False)
         for i in range(FRAMES):
+            pose = carla.Transform(anchor.location + forward*(i*EGO_METERS_PER_SAMPLE), anchor.rotation)
+            ego.set_transform(pose)
             world.tick()
             fid = world.tick()
             snap = world.get_snapshot()
@@ -159,8 +181,10 @@ def _scene(carla, world, client, port, root, name, car_distance, person_distance
                     hidden=label["hidden_actor_review"],footprints=footprints))
         write_json(online/"同步RGB与采集位姿.json",rgb_index)
         write_json(truth/"独立逐帧足迹与可见像素.json",truth_index)
+        motion = verify_view_motion(rgb_index)
     return {"scene":name,"episode_id":episode,"view_frames":len(rgb_index),
-            "target_setup_m":{"vehicle":car_distance,"pedestrian":person_distance}}
+            "target_setup_m":{"vehicle":car_distance,"pedestrian":person_distance},
+            "motion_mode":"prescribed_map_pose_for_camera_sampling", "sensor_motion":motion}
 
 
 def capture(port, root):
