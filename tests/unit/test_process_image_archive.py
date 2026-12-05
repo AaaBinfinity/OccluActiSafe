@@ -12,6 +12,52 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_scoped_discovery_binds_raw_and_figures_to_producer_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace, artifacts = root/'repo', root/'artifacts'
+            metadata = workspace/'docs/过程图'
+            other = artifacts/'节点资料/N17_检测器比较'
+            other.mkdir(parents=True)
+            old = other/'已登记中文图.png'
+            old.write_bytes(b'old')
+            scope = Path('节点资料/N18_相机标定与视频融合')
+            node = artifacts/scope
+            with patch.object(module, 'PROJECT_ROOT', workspace):
+                module.archive(artifacts, metadata)
+                pointer = metadata/'图片来源与哈希.json'
+                previous = module.load_catalog(artifacts, pointer)['images'][0]
+                (other/'unrelated.png').write_bytes(b'untracked')
+                node.mkdir()
+                rgb = node/'车端第01帧原图.png'
+                rgb.write_bytes(b'camera')
+                figure = node/'定位误差图.svg'
+                figure.write_bytes(b'<svg/>')
+                manifest = node/'同步RGB与采集位姿.json'
+                module.write(manifest, [dict(rgb=rgb.name, rgb_sha256='wrong')])
+                module.write(node/'图表来源与哈希.json', dict(outputs=[dict(file=figure.name, sha256=module.sha(figure))]))
+                with self.assertRaisesRegex(ValueError, '哈希不符'):
+                    module.archive(artifacts, metadata, discover_under=scope)
+                self.assertEqual(module.load_catalog(artifacts, pointer)['images'], [previous])
+                module.write(manifest, [dict(rgb=rgb.name, rgb_sha256=module.sha(rgb))])
+                self.assertEqual(module.archive(artifacts, metadata, discover_under=scope), dict(verified=3, moved=0))
+                records = module.load_catalog(artifacts, pointer)['images']
+                self.assertIn(previous, records)
+                self.assertEqual({e['media_role'] for e in records if 'media_role' in e}, {'capture_rgb', 'figure'})
+                module.write(manifest, [])
+                with self.assertRaisesRegex(ValueError, '来源清单哈希改变'):
+                    module.archive(artifacts, metadata, verify_only=True)
+            for outside in (Path('../其它'), scope/'01_最终结果', node):
+                with self.assertRaises(ValueError):
+                    list(module.artifact_images(artifacts, outside))
+            run = other/'04_开发与复核/运行甲'
+            run.mkdir(parents=True)
+            result = run/'回归图.png'
+            result.write_bytes(b'regression')
+            self.assertIn(result, list(module.artifact_images(artifacts, [scope, run.relative_to(artifacts)])))
+            with self.assertRaisesRegex(ValueError, '重复或互相包含'):
+                list(module.artifact_images(artifacts, [other.relative_to(artifacts), run.relative_to(artifacts)]))
+
     def test_frozen_rgb_cache_is_excluded_but_generated_graph_is_kept(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);node=root/'节点资料/N17_检测器比较/02_运行产物';raw=node/'冻结数据';raw.mkdir(parents=True)

@@ -100,18 +100,43 @@ def publish_catalog(root,path,catalog,migrated=None):
 
 
 def verify(root, catalog):
+    checked_manifests = {}
     for entry in catalog["images"]:
         target = contained(root, entry["artifact_path"])
         if not target.is_file() or sha(target) != entry["sha256"]:
             raise ValueError(f"硬盘图片缺失或哈希不符：{target}")
+        if 'media_role' in entry:
+            manifest = contained(root, entry['plot_manifest_original_path'])
+            if manifest not in checked_manifests:
+                checked_manifests[manifest] = sha(manifest)
+            if checked_manifests[manifest] != entry['plot_manifest_sha256']:
+                raise ValueError(f'图片来源清单哈希改变：{manifest}')
     return len(catalog["images"])
 
 
-def artifact_images(root):
+def artifact_images(root, discover_under=None):
     """只扫描真实节点目录；跳过last/旧路径联接及工具缓存，避免重复或循环。"""
-    starts = [p for p in root.iterdir() if p.is_dir() and not p.is_symlink()
-              and not getattr(p.lstat(), 'st_reparse_tag', 0)
-              and (re.fullmatch(r'n\d{2}(?:_.*)?', p.name) or p.name == '节点资料')]
+    if discover_under is None:
+        starts = [p for p in root.iterdir() if p.is_dir() and not p.is_symlink()
+                  and not getattr(p.lstat(), 'st_reparse_tag', 0)
+                  and (re.fullmatch(r'n\d{2}(?:_.*)?', p.name) or p.name == '节点资料')]
+    else:
+        scopes = [discover_under] if isinstance(discover_under, (Path, str)) else discover_under
+        starts = []
+        for scope in scopes:
+            relative = Path(scope)
+            parts = relative.parts
+            if (len(parts) < 2 or parts[0] != '节点资料' or '..' in parts
+                    or not re.fullmatch(r'N\d{2}.+', parts[1])
+                    or len(parts) > 2 and parts[2] not in ('02_运行产物', '03_验收证据', '04_开发与复核')
+                    or parts[1:4] == ('N17_检测器比较', '02_运行产物', '冻结数据')):
+                raise ValueError('限定发现范围须为真实节点或其运行、验收、开发目录')
+            start = root / relative
+            if not start.is_dir() or start.resolve() != root.resolve() / relative:
+                raise ValueError('限定节点目录缺失或经过联接')
+            if any(start.is_relative_to(other) or other.is_relative_to(start) for other in starts):
+                raise ValueError('限定发现目录重复或互相包含')
+            starts.append(start)
     for start in sorted(starts):
         for current, directories, files in os.walk(start, followlinks=False):
             parent = Path(current)
@@ -131,7 +156,35 @@ def artifact_images(root):
                     yield path
 
 
-def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_only=False):
+def image_provenance(folder, artifacts_root):
+    """从采集或绘图程序的原始清单获取图片身份与文件哈希，用于交叉核验。"""
+    manifests = (('同步RGB与采集位姿.json', 'capture_rgb', 'rgb'),
+                 ('独立逐帧足迹与可见像素.json', 'offline_instance', 'instance'),
+                 ('图表来源与哈希.json', 'figure', None), ('定位图来源与哈希.json', 'figure', None))
+    images = {}
+    for name, role, key in manifests:
+        manifest = folder / name
+        if not manifest.is_file():
+            continue
+        value = read(manifest)
+        digest = sha(manifest)
+        if key:
+            records = [(r[key], r[key + '_sha256']) for r in value]
+        else:
+            records = [(r.get('file', r.get('name')), r['sha256'])
+                       for r in (value['outputs'] if 'outputs' in value else value['files'])]
+        for image, checksum in records:
+            if not image or Path(image).name != image or image in images:
+                raise ValueError(f'图片来源清单文件名不合法或重复：{manifest}')
+            if not (folder / image).is_file():
+                raise ValueError(f'图片来源清单引用的文件缺失：{folder / image}')
+            images[image] = (checksum, dict(media_role=role,
+                plot_manifest_original_path=manifest.relative_to(artifacts_root).as_posix(),
+                plot_manifest_sha256=digest))
+    return images
+
+
+def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_only=False, discover_under=None):
     artifacts_root, archive_root = Path(artifacts_root).resolve(), Path(archive_root).resolve()
     if not archive_root.is_relative_to(PROJECT_ROOT): raise ValueError("元数据目录必须位于项目内")
     if not artifacts_root.is_dir(): raise FileNotFoundError(f"硬盘产物根未接入：{artifacts_root}")
@@ -147,7 +200,7 @@ def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_
         entry = {"original_artifact_path": old["original_artifact_path"], "artifact_path": relative,
                  "legacy_repository_path": old.get("legacy_repository_path", "docs/过程图/" + relative),
                  "sha256": old["sha256"], "bytes": old["bytes"]}
-        for key in ("plot_manifest_original_path", "plot_manifest_sha256"):
+        for key in ("plot_manifest_original_path", "plot_manifest_sha256", "media_role"):
             if key in old: entry[key] = old[key]
         indexed[entry["original_artifact_path"]] = entry
     catalog = {"schema_version": "process-images-2", "storage": "external_artifacts",
@@ -192,7 +245,8 @@ def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_
             raise ValueError(f"硬盘图片缺失或哈希不符：{target}")
     # 旧逻辑地址可能通过兼容联接指向新物理目录；按解析后的地址匹配，不重复登记。
     by_path = {contained(artifacts_root, e["artifact_path"]): e for e in indexed.values()}
-    for source in artifact_images(artifacts_root):
+    source_manifests = {}
+    for source in artifact_images(artifacts_root, discover_under):
         source = contained(artifacts_root, source.relative_to(artifacts_root))
         relative = source.relative_to(artifacts_root)
         stem = NAMES.get(source.stem)
@@ -206,24 +260,35 @@ def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_
             entry = {"original_artifact_path": relative.as_posix(), "artifact_path": canonical,
                      "legacy_repository_path": "docs/过程图/" + canonical,
                      "sha256": sha(source), "bytes": source.stat().st_size}
-            manifest = source.parent / "plot_manifest.json"
-            if manifest.is_file():
-                entry.update(plot_manifest_original_path=manifest.relative_to(artifacts_root).as_posix(), plot_manifest_sha256=sha(manifest))
+            if len(relative.parts) > 1 and relative.parts[:2] == ('节点资料', 'N18_相机标定与视频融合'):
+                if source.parent not in source_manifests:
+                    source_manifests[source.parent] = image_provenance(source.parent, artifacts_root)
+                proof = source_manifests[source.parent].get(source.name)
+                if proof is None or proof[0] != entry["sha256"] or source != target:
+                    raise ValueError(f'采集或图表原始清单缺失、哈希不符或文件待改名：{source}')
+                entry.update(proof[1])
+            else:
+                manifest = source.parent / "plot_manifest.json"
+                if manifest.is_file():
+                    entry.update(plot_manifest_original_path=manifest.relative_to(artifacts_root).as_posix(), plot_manifest_sha256=sha(manifest))
             by_path[target] = entry
         if source != target or entry["original_artifact_path"] not in indexed:
             transfer(source, target, entry)
         elif sha(source) != entry["sha256"]: raise ValueError(f"图片内容已改变：{source}")
     catalog["images"] = sorted(indexed.values(), key=lambda e: e["original_artifact_path"])
+    verified = verify(artifacts_root, catalog)
     publish_catalog(artifacts_root,catalog_path,catalog,migrated)
-    return {"verified": verify(artifacts_root, catalog), "moved": moved}
+    return {"verified": verified, "moved": moved}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts-root", type=Path, default=ARTIFACTS_ROOT)
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--discover-under", action="append",
+                        help="仅在指定真实节点或运行子目录发现新图，可多次指定；仍复核完整图片清单")
     args = parser.parse_args(argv)
-    print(json.dumps(archive(args.artifacts_root, verify_only=args.verify_only), ensure_ascii=False))
+    print(json.dumps(archive(args.artifacts_root, verify_only=args.verify_only, discover_under=args.discover_under), ensure_ascii=False))
     return 0
 
 
