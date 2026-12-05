@@ -3,10 +3,22 @@ import unittest
 
 import numpy as np
 
-from occluactisafe.simulation.n18_capture import FRAMES, MAP, SCENES, optical_metadata, verify_view_motion
+from occluactisafe.simulation.n18_capture import (
+    FRAMES, MAP, SCENES, INDEPENDENT_SCENES, independent_route, optical_metadata, verify_view_motion,
+)
 
 
 class DevelopmentCapture(unittest.TestCase):
+    def test_independent_layout_requires_separation_from_every_preceding_route(self):
+        old = dict(road_id=1,start_carla_xy_m=[0.,0.],carla_heading_deg=180.)
+        first = dict(road_id=2,start_carla_xy_m=[100.,0.],carla_heading_deg=270.)
+        nxt = dict(road_id=3,start_carla_xy_m=[50.,100.],carla_heading_deg=90.)
+        self.assertTrue(independent_route(nxt,[old,first]))
+        for bad in [nxt|{"road_id":1}, nxt|{"carla_heading_deg":-95.}, nxt|{"start_carla_xy_m":[97.,1.]}]:
+            self.assertFalse(independent_route(bad,[old,first]))
+        self.assertEqual({s[1] for s in INDEPENDENT_SCENES},{16.,32.})
+        self.assertEqual(len({s[3] for s in INDEPENDENT_SCENES}),2)
+        self.assertNotIn("vehicle.audi.a2",{s[3] for s in INDEPENDENT_SCENES})
     def test_frozen_map_and_both_distance_bands_for_both_types(self):
         self.assertEqual(MAP, "Town05_Opt")
         self.assertGreater(FRAMES, 2)

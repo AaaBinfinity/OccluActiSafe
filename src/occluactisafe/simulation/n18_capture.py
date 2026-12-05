@@ -2,7 +2,7 @@
 from contextlib import ExitStack
 import hashlib
 import json
-from pathlib import Path
+import math
 
 import numpy as np
 
@@ -15,6 +15,10 @@ MAP = "Town05_Opt"
 WIDTH, HEIGHT = 1920, 1080
 K = [[960., 0., 960.], [0., 960., 540.], [0., 0., 1.]]
 SCENES = (("近车远行人", 14., 30.), ("远车近行人", 30., 14.))
+INDEPENDENT_SCENES = (
+    ("新路段甲_近车远行人", 16., 32., "vehicle.tesla.model3", "walker.pedestrian.0004"),
+    ("新路段乙_远车近行人", 32., 16., "vehicle.mini.cooper_s", "walker.pedestrian.0007"),
+)
 FRAMES = 8
 EGO_METERS_PER_SAMPLE = .35
 
@@ -61,15 +65,30 @@ def footprint(carla, actor, snapshot):
     return {"corners_project_xyz_m": points, "center_project_xyz_m": np.mean(points, axis=0).tolist()}
 
 
-def straight_route(road):
+def route_identity(wp):
+    pose = wp.transform
+    return {"road_id":wp.road_id, "lane_id":wp.lane_id, "start_carla_xy_m":[pose.location.x,pose.location.y],
+            "carla_heading_deg":pose.rotation.yaw}
+
+
+def independent_route(candidate, previous):
+    for other in previous:
+        separation = math.dist(candidate["start_carla_xy_m"],other["start_carla_xy_m"])
+        heading = abs((candidate["carla_heading_deg"]-other["carla_heading_deg"]+180.)%360.-180.)
+        if candidate["road_id"] == other["road_id"] or separation < 70. or heading < 60.:
+            return False
+    return True
+
+
+def straight_route(road, *, previous=(), distances=(8.,14.,22.,30.,38.)):
     """出生点按地图位置固定排序，只按道路几何筛选不经过交叉口的近直线路段。"""
     spawns = sorted(road.get_spawn_points(), key=lambda t:(t.location.x,t.location.y,t.location.z))
     for spawn in spawns:
         start = road.get_waypoint(spawn.location)
-        if start.is_junction:
+        if start.is_junction or not independent_route(route_identity(start), previous):
             continue
         route = {0.:start}
-        for distance in (8.,14.,22.,30.,38.):
+        for distance in distances:
             options = start.next(distance)
             if len(options) != 1 or options[0].is_junction:
                 break
@@ -84,7 +103,8 @@ def straight_route(road):
     raise RuntimeError("开发地图未找到满足事前几何条件的路段")
 
 
-def _scene(carla, world, client, port, root, name, car_distance, person_distance):
+def _scene(carla, world, client, port, root, selection, name, car_distance, person_distance,
+           car_model="vehicle.audi.a2", person_model="walker.pedestrian.0001"):
     base = root/name
     online, truth = base/"观测输入", base/"离线真值"
     online.mkdir(parents=True)
@@ -111,10 +131,10 @@ def _scene(carla, world, client, port, root, name, car_distance, person_distance
             runner.register_owned(actor)
             return actor
         road = world.get_map()
-        ego_pose, route = straight_route(road)
+        ego_pose, route = selection
         ego = spawn("vehicle.audi.a2", ego_pose)
-        car = spawn("vehicle.audi.a2", transform(route[car_distance],0.,.35))
-        person = spawn("walker.pedestrian.0001",transform(route[person_distance],-2.8,1.))
+        car = spawn(car_model, transform(route[car_distance],0.,.35))
+        person = spawn(person_model,transform(route[person_distance],-2.8,1.))
         car.apply_control(carla.VehicleControl(brake=1.))
         ego.apply_control(carla.VehicleControl(brake=1.))
         catalogs = [{"actor_id":actor.id,"track_id":str(actor.id),"category":category,"blueprint_id":actor.type_id}
@@ -136,15 +156,24 @@ def _scene(carla, world, client, port, root, name, car_distance, person_distance
         for _ in range(16):
             world.tick()
         # 地图采样在观测前构建。局部路段的几何只按地图与预登记传感器视域截取。
-        controls = []
+        controls, waypoints = [], []
         for wp in road.generate_waypoints(1.):
             if (wp.road_id != base_wp.road_id or wp.lane_type != carla.LaneType.Driving
                     or wp.transform.location.distance(base_wp.transform.location) > 55.):
                 continue
+            center = wp.transform.location
+            tangent = wp.transform.get_forward_vector()
+            norm = math.hypot(tangent.x,tangent.y)
+            if norm < 1e-8:
+                raise ValueError("静态车道缺有效水平切向")
+            waypoints.append([center.x, -center.y, tangent.x/norm, -tangent.y/norm])
             for lateral in (-.45,0.,.45):
                 p = wp.transform.location + wp.transform.get_right_vector()*(lateral*wp.lane_width)
                 controls.append([p.x,-p.y,p.z])
         write_json(online/"本地道路静态标定点.json",controls)
+        write_json(online/"本地静态车道方向.json", {
+            "source":"CARLA OpenDRIVE driving lanes, sampled at 1 m", "coordinate_frame":"project-right-handed",
+            "columns":["x_m","y_m","unit_dx","unit_dy"], "road_waypoints":sorted(waypoints)})
         rgb_index, truth_index = [], []
         # 附着相机走显式的地图内采样轨迹，使每帧不同位姿可核验。此采集不测动力学或控制。
         anchor = ego.get_transform()
@@ -184,10 +213,11 @@ def _scene(carla, world, client, port, root, name, car_distance, person_distance
         motion = verify_view_motion(rgb_index)
     return {"scene":name,"episode_id":episode,"view_frames":len(rgb_index),
             "target_setup_m":{"vehicle":car_distance,"pedestrian":person_distance},
+            "target_blueprints":[car_model,person_model],"map_route":route_identity(base_wp),
             "motion_mode":"prescribed_map_pose_for_camera_sampling", "sensor_motion":motion}
 
 
-def capture(port, root):
+def capture(port, root, *, independent=False):
     import carla
     client = carla.Client("127.0.0.1",port)
     client.set_timeout(45.)
@@ -203,9 +233,24 @@ def capture(port, root):
              world.get_map().to_opendrive().encode()).hexdigest(),"scenes":[],"version":"0.9.16"}
     try:
         world.set_weather(carla.WeatherParameters.CloudyNoon)
-        for scene in SCENES:
+        road = world.get_map()
+        baseline = straight_route(road)
+        excluded = [route_identity(baseline[1][0.])]
+        layout = []
+        scenes = INDEPENDENT_SCENES if independent else SCENES
+        for scene in scenes:
+            selection = straight_route(road,previous=excluded,distances=(8.,16.,22.,32.,38.)) if independent else baseline
+            layout.append(selection)
+            excluded.append(route_identity(selection[1][0.]))
+        preregister = {"mode":"independent_development" if independent else "development",
+                       "original_route":excluded[0],"roles_and_blueprints":scenes,
+                       "scenes":[dict(name=s[0],**route_identity(r[1][0.])) for s,r in zip(scenes,layout)],
+                       "selection_inputs":"static map and sorted spawn poses only"}
+        write_json(root/"采集前布局登记.json",preregister)
+        proof["mode"] = preregister["mode"]
+        for scene,selection in zip(scenes,layout):
             client.set_timeout(45.)
-            proof["scenes"].append(_scene(carla, world, client, port, root, *scene))
+            proof["scenes"].append(_scene(carla, world, client, port, root, selection, *scene))
         proof["status"] = "completed"
     except BaseException as error:
         proof.update(status="failed",reason=repr(error))

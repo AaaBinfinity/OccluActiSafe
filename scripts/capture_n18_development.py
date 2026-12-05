@@ -24,11 +24,12 @@ def main():
     parser.add_argument("--data-root",type=Path,default=Path(os.environ.get("OAS_DATASET_ROOT","H:/OccluActiSafeDataset")))
     parser.add_argument("--port",type=int,default=2180)
     parser.add_argument("--output",type=Path)
+    parser.add_argument("--independent",action="store_true",help="采集事前登记的独立新路段与车型")
     parser.add_argument("--bridge",action="store_true",help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.bridge:
         from occluactisafe.simulation.n18_capture import capture
-        return capture(args.port,args.output)
+        return capture(args.port,args.output,independent=args.independent)
     if not 1024 <= args.port <= 65532:
         raise ValueError("CARLA 专用端口范围非法")
     dataset = args.data_root.resolve()
@@ -48,7 +49,8 @@ def main():
     commit = subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     args_ue = [str(server),"/Game/Carla/Maps/Town05_Opt",f"-carla-rpc-port={args.port}",
                "-RenderOffScreen","-nosound","-quality-level=Epic","-unattended"]
-    proof = {"commit":commit,"arguments":args_ue,"pid":None,"port":args.port,"status":"running"}
+    proof = {"commit":commit,"arguments":args_ue,"pid":None,"port":args.port,"status":"running",
+             "independent":args.independent}
     path = output/"专用服务与退出.json"
     def save():
         path.write_text(json.dumps(proof,ensure_ascii=False,indent=2),encoding="utf-8")
@@ -67,7 +69,8 @@ def main():
                 time.sleep(.5)
             with (output/"采集客户端日志.txt").open("wb") as client_log:
                 subprocess.run([str(bridge),"-X","utf8","-B",str(Path(__file__).resolve()),"--bridge",
-                                "--port",str(args.port),"--output",str(output)],check=True,
+                                "--port",str(args.port),"--output",str(output),
+                                *(["--independent"] if args.independent else [])],check=True,
                                stdout=client_log,stderr=subprocess.STDOUT,timeout=420,
                                creationflags=subprocess.CREATE_NO_WINDOW)
             proof["status"] = "completed"
