@@ -69,6 +69,10 @@ class HiVTOutput:
     rotation: torch.Tensor
 
 
+class NoSupervisionError(ValueError):
+    """本批没有可监督目标；调用方跳过优化更新并登记分母。"""
+
+
 def scene_graph(batch, device, historical_steps, data_cls, radius=50.):
     """只从历史与静态地图打包；同图不同节点建边，掩码外的数值全部清零。"""
     def field(key, dtype):
@@ -148,7 +152,7 @@ class HiVTAdapter(nn.Module):
         target = torch.bmm(torch.where(mask.unsqueeze(-1),target,0.),output.rotation)
         valid = mask.any(-1)
         if not valid.any():
-            raise ValueError("没有具有合法历史和未来监督的目标")
+            raise NoSupervisionError("没有具有合法历史和未来监督的目标")
         error = (torch.linalg.vector_norm(dist[...,:2]-target[:,None],dim=-1)*mask[:,None]).sum(-1)
         winner = error.argmin(-1)
         best = dist[torch.arange(len(dist),device=dist.device),winner]

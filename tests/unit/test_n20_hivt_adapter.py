@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from occluactisafe.prediction.baselines.hivt_adapter import scene_graph
+from occluactisafe.prediction.baselines.hivt_adapter import HiVTAdapter, NoSupervisionError, scene_graph
 
 
 class HiVTInputTests(unittest.TestCase):
@@ -46,3 +46,9 @@ class HiVTInputTests(unittest.TestCase):
         graph, targets, valid = self.graph()
         self.assertTrue(valid[1].item())
         self.assertEqual(graph.rotate_angles[targets[1]].item(),0.)
+
+    def test_empty_supervision_has_explicit_skip_signal(self):
+        out = SimpleNamespace(local_distribution=torch.zeros(2,6,3,4),valid=torch.ones(2,dtype=torch.bool),
+                              rotation=torch.eye(2)[None].repeat(2,1,1))
+        with self.assertRaises(NoSupervisionError):
+            HiVTAdapter.loss(None,out,torch.zeros(2,3,2),torch.zeros(2,3,dtype=torch.bool))
