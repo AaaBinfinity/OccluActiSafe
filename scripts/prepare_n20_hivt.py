@@ -82,12 +82,11 @@ def prepare(root):
     return dest
 
 
-def prepare_compat(root, files):
+def prepare_compat(root, files, prefix="projects/HiVT_plugin/"):
     """在独立副本中适配库接口；保留作者的网络、注意力掩码及许可头。"""
     fixed = root / "compat"
     changes = []
     for r in files:
-        prefix = "projects/HiVT_plugin/"
         if not r["path"].startswith(prefix):
             continue
         relative = r["path"][len(prefix):]
