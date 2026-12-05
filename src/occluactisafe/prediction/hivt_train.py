@@ -61,11 +61,11 @@ def write_table(path, rows):
     tmp.replace(path)
 
 
-def check_bank(train, val):
+def check_bank(train, val, expected_sha256):
     if (len(train), len(val)) != (26413, 11808):
         raise ValueError("训练/验证目标数与 N07 冻结记录不符")
-    if train.cache_sha256 != val.cache_sha256:
-        raise ValueError("训练/验证不能来自不同冻结缓存")
+    if train.cache_sha256 != val.cache_sha256 or train.cache_sha256 != expected_sha256:
+        raise ValueError("训练/验证输入与冻结缓存 SHA 不同")
     for name, digest in train.manifest["identity"]["assets"].items():
         path = (train.root / name).resolve()
         if not path.is_relative_to(train.root) or sha256(path) != digest:
@@ -348,7 +348,7 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
         device = select_device("cuda:0", torch)
         budget = load_smoke_config(BUDGET)["training_budget"]
         data = {role: HiVTData(cache, role) for role in ("train", "model_val")}
-        identity = check_bank(data["train"], data["model_val"])
+        identity = check_bank(data["train"], data["model_val"], cfg["cache_sha256"])
         identity["manifest_sha256"] = sha256(cache / "manifest.json")
         identity["cache"] = str(cache)
         environment = inventory(torch, device)

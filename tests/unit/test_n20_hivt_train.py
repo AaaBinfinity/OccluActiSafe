@@ -69,7 +69,15 @@ class TestHiVTTrain(unittest.TestCase):
 
     def test_denominator_and_identity_guard(self):
         with self.assertRaisesRegex(ValueError, "目标数"):
-            ht.check_bank(TinyBank(), TinyBank())
+            ht.check_bank(TinyBank(), TinyBank(), "wrong")
+        class FrozenBank:
+            cache_sha256 = "other"
+            def __init__(self, count):
+                self.count = count
+            def __len__(self):
+                return self.count
+        with self.assertRaisesRegex(ValueError, "SHA"):
+            ht.check_bank(FrozenBank(26413), FrozenBank(11808), "frozen")
 
     def test_budget_failure_retains_last_safe_checkpoint(self):
         c = contract()
