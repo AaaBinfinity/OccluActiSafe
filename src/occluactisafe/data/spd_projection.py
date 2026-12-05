@@ -141,10 +141,12 @@ class SPDGeometry:
         mask &= np.linalg.norm(p-back, axis=2).ravel() < .75
         if mask.sum() < 4:
             return np.empty((0, 3))
-        ka, da = self.camera(VEHICLE, seq, fa)[:2]
-        kb, db = self.camera(VEHICLE, seq, fb)[:2]
-        pa = cv2.undistortPoints(p[mask].astype(float), ka, da).reshape(-1, 2)
-        pb = cv2.undistortPoints(q[mask].astype(float), kb, db).reshape(-1, 2)
+        ka = self.camera(VEHICLE, seq, fa)[0]
+        kb = self.camera(VEHICLE, seq, fb)[0]
+        # 发布图坐标在四路口官方框的重投影核对中服从 cam_K 针孔约定。
+        # 此处仅以 K 归一化像素，不再套用传感器标定文件中的 cam_D。
+        pa = cv2.undistortPoints(p[mask].astype(float), ka, None).reshape(-1, 2)
+        pb = cv2.undistortPoints(q[mask].astype(float), kb, None).reshape(-1, 2)
         b_from_a = np.linalg.inv(b) @ a
         pts = cv2.triangulatePoints(np.eye(3, 4), b_from_a[:3], pa.T, pb.T).T
         valid = np.abs(pts[:, 3]) > 1e-8
@@ -258,7 +260,8 @@ class SPDGeometry:
         us = int(row["image_timestamp"])
         evidence = {"side":side, "sequence":seq, "frame":fid, "capture_us":us,
                     "pointcloud_us":int(row["pointcloud_timestamp"]), "pose_source_times":[],
-                    "camera_K":k.tolist(), "camera_D":d.tolist(), "nominal_lidar_to_world":lidar_world.tolist()}
+                    "camera_K":k.tolist(), "published_camera_D":d.tolist(), "pixel_model":"published_pinhole_cam_K",
+                    "nominal_lidar_to_world":lidar_world.tolist()}
         try:
             if site not in self.planes:
                 raise ValueError("missing_independent_road_plane")
@@ -276,8 +279,4 @@ class SPDGeometry:
             invalid = GroundProjection(False, str(exc), None, None)
             return lambda uv: invalid, evidence
 
-        def project(uv):
-            rectified = cv2.undistortPoints(np.asarray(uv,dtype=float).reshape(1,1,2), k, d, P=k)
-            return engine(rectified.reshape(2))
-
-        return project, evidence
+        return engine, evidence

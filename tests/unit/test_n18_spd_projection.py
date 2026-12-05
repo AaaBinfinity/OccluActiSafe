@@ -8,6 +8,7 @@ from occluactisafe.evaluation.projection_metrics import (
     WEIGHT_SHA, location_summary, pair_references, score_frame, score_published_frame, select_current_tracks,
 )
 from occluactisafe.perception.types import TrackNamespace
+from occluactisafe.evaluation.spd_camera_convention import project_box_corners
 
 
 def label(track="5", kind="Car"):
@@ -17,6 +18,15 @@ def label(track="5", kind="Car"):
 
 
 class SPDProjectionTests(unittest.TestCase):
+    def test_pixel_domain_convention_is_observable_off_axis(self):
+        obj = label()
+        obj.update(rotation=0., **{"3d_location":{"x":4.,"y":0.,"z":11.}})
+        k = np.diag([100.,100.,1.])
+        predicted = project_box_corners(obj,np.eye(4),k,None)
+        np.testing.assert_allclose(predicted,[100./6,-10.,60.,10.])
+        distorted = project_box_corners(obj,np.eye(4),k,np.array([-.3,.02,0.,0.,0.]))
+        self.assertGreater(abs(predicted[2]-distorted[2]),1.)
+
     def test_affine_is_retained(self):
         matrix = transform({"transform":{"rotation":np.diag([1.,.84,1.]),"translation":[[2],[3],[4]]}})
         np.testing.assert_allclose(matrix @ [1.,2.,3.,1.], [3.,4.68,7.,1.])
