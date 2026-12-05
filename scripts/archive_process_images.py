@@ -265,7 +265,7 @@ def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_
             entry = {"original_artifact_path": relative.as_posix(), "artifact_path": canonical,
                      "legacy_repository_path": "docs/过程图/" + canonical,
                      "sha256": sha(source), "bytes": source.stat().st_size}
-            if len(relative.parts) > 1 and relative.parts[:2] == ('节点资料', 'N18_相机标定与视频融合'):
+            if relative.parts[:2] in {('节点资料', 'N18_相机标定与视频融合'), ('节点资料', 'N20_官方HiVT基线')}:
                 if source.parent not in source_manifests:
                     source_manifests[source.parent] = image_provenance(source.parent, artifacts_root)
                 proof = source_manifests[source.parent].get(source.name)
