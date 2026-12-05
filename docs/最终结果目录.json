@@ -742,6 +742,26 @@
       "directory": "节点资料/N17_检测器比较/01_最终结果/last_n17_site_20261205_round01_yolov8x_seed43",
       "evidence_file": "专项训练任务.json",
       "evidence_sha256": "75d26f57ec46fe6fbdcdcb966935e295088641bb0ee2b10533583e94be81c4c9"
+    },
+    {
+      "node": "N18",
+      "purpose": "双域全域离线评测实测与图集，定位门槛未通过，N18总体未准入",
+      "original_artifact_path": "节点资料/N18_相机标定与视频融合/02_运行产物/n18_projection_98c4d5180e5b4ec090083766a21ea249",
+      "physical_artifact_path": "节点资料/N18_相机标定与视频融合/02_运行产物/n18_projection_98c4d5180e5b4ec090083766a21ea249",
+      "legacy_directory": "last_n18_projection_98c4d5180e5b4ec090083766a21ea249",
+      "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_projection_98c4d5180e5b4ec090083766a21ea249",
+      "evidence_file": "产物清单.json",
+      "evidence_sha256": "259e40edcf791296b2194f190f095c51213df7cc834cf0b19aab83d93e0a7881"
+    },
+    {
+      "node": "N18",
+      "purpose": "独立CARLA开发路段双视角中心定位研究，N18总体未准入",
+      "original_artifact_path": "节点资料/N18_相机标定与视频融合/02_运行产物/n18_center_eval_b1a71e1d14624a479ddf567744c61620",
+      "physical_artifact_path": "节点资料/N18_相机标定与视频融合/02_运行产物/n18_center_eval_b1a71e1d14624a479ddf567744c61620",
+      "legacy_directory": "last_n18_center_eval_b1a71e1d14624a479ddf567744c61620",
+      "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_center_eval_b1a71e1d14624a479ddf567744c61620",
+      "evidence_file": "逐帧复核/中心估计与原始接地点独立开发结果.json",
+      "evidence_sha256": "58e81c2eef0a114d609e9cae1a1a2213e710b1b29fcfd8121c9396afa5b312ad"
     }
   ],
   "retired_entries": [
