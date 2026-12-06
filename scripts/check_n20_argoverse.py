@@ -99,7 +99,11 @@ def native_runtime(env):
     receipt = json.loads((native/"作者64维权重来源.json").read_bytes())
     if receipt["commit"]!=COMMIT or sha256(checkpoint)!=receipt["sha256"]:
         raise ValueError("原作者权重校验失败")
-    weight = torch.load(checkpoint,map_location="cpu",weights_only=True)
+    from pytorch_lightning.callbacks.model_checkpoint import ModelCheckpoint
+    if set(torch.serialization.get_unsafe_globals_in_checkpoint(checkpoint))!={"pytorch_lightning.callbacks.model_checkpoint.ModelCheckpoint"}:
+        raise ValueError("原作者权重的类型清单变化")
+    with torch.serialization.safe_globals([ModelCheckpoint]):
+        weight = torch.load(checkpoint,map_location="cpu",weights_only=True)
     model = HiVT(**dict(weight["hyper_parameters"]))
     model.load_state_dict(weight["state_dict"],strict=True)
     model.eval()
