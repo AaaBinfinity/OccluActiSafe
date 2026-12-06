@@ -147,7 +147,30 @@ def regression_outputs(root, regression):
     return items, counts
 
 
-def selector_review(root, regression, transfer=None):
+def transfer_inference_evidence(root, directory, selection):
+    directory = (root / directory).resolve()
+    require(directory.parent == root / NODE / "03_验收证据" and
+            re.fullmatch(r"n21_transfer_inference_[0-9a-f]{32}", directory.name),
+            "双模型时延须来自独立实物运行")
+    manifest = "双模型推理产物与哈希.json"
+    main = "双模型离线推理与回放核验.json"
+    files = checked_files(directory, manifest)
+    require(main in files and any(name.endswith(".csv") for name in files), "双模型回放缺少回执或逐次真实原值")
+    measured = layout.read(directory / main)
+    require((measured["status"], measured["warmup"], measured["measured_per_config"]) == ("verified", 20, 200) and
+            [r["seed"] for r in measured["rows"]] == list(SEEDS), "双模型三种子实际回放与计时尚未全部核验")
+    frozen = layout.read(root / selection["selection_seal"]["path"])["sets"]
+    for record, row in zip(frozen, measured["rows"], strict=True):
+        hashes = {arm: next(d for name,d in assets.items() if Path(name).name == "best.pt")
+                  for arm,assets in record["sources"].items()}
+        require(row["checkpoints"] == hashes and row["status"] == "verified" and row["batch1_replay"] and
+                row["original_batch_replay"] and 0 < row["p50_ms"] <= row["p95_ms"] <= row["max_ms"],
+                "双模型时延权重、实际两批次回放或时间量值不符")
+    return directory, {"index": evidence(root, directory / manifest), "receipt": evidence(root, directory / main),
+                       "rows": measured["rows"], "warmup": measured["warmup"], "measured_per_config": measured["measured_per_config"]}
+
+
+def selector_review(root, regression, transfer=None, hardware=None):
     """交付已实测的无训练诊断与全仓回归。生成的索引独立于任何新训练的结果。"""
     directory = root / NODE / "03_验收证据"
     regression = (root / regression).resolve()
@@ -171,17 +194,23 @@ def selector_review(root, regression, transfer=None):
     if (regression / "回归新增物理目录.json").is_file():
         identity.append(layout.sha(regression / "回归新增物理目录.json"))
     sources = [diagnostic, regression]
-    transfer_summary = None
+    transfer_summary = hardware_result = None
     if transfer is not None:
         folder, transfer_summary = transfer_evidence(root, transfer)
         sources.append(folder)
         identity.append(transfer_summary["score_index"]["sha256"])
+    if hardware is not None:
+        require(transfer_summary is not None, "双模型硬件测量须绑定已经封存的双模型选模对照")
+        folder, hardware_result = transfer_inference_evidence(root, hardware, transfer_summary)
+        sources.append(folder)
+        identity.append(hardware_result["index"]["sha256"])
     run = directory / ("n21_selector_review_" + hashlib.sha256("\n".join(identity).encode("ascii")).hexdigest()[:32])
     extra, counts = supplementary(root, sources, set())
     return run, {"node": "N21", "run_id": run.name, "role": "TFD train/model_val 离线开发诊断",
-                 "training_updates": 0, "model_forward_passes": 0, "existing_seed_predictions": list(SEEDS),
+                 "training_updates": 0, "offline_selection_forward_passes": 0, "existing_seed_predictions": list(SEEDS),
                  "validated_targets_per_seed": 11808, "target_seed_pairs": 35424, "regression_tests": outcomes,
                  "diagnostic_index": evidence(root, diagnostic / "诊断证据与哈希.json"), "transfer_comparison": transfer_summary,
+                 "separate_hardware_replay": hardware_result,
                  "figure_counts": {**counts, **regression_counts}, "supplementary_files": extra + regression_files}
 
 
@@ -503,16 +532,17 @@ def main(argv=None):
     parser.add_argument("--comparison", type=Path, help="评分运行 ID 或实际绝对路径")
     parser.add_argument("--selector-regression", type=Path, help="仅归档原有权重的选模诊断和指定的本轮全仓回归证据")
     parser.add_argument("--transfer-selection", type=Path, help="与无训练诊断同交付的独立双模型选模评分目录")
+    parser.add_argument("--transfer-inference", type=Path, help="双模型训练权重的独立本机回放与同步计时")
     parser.add_argument("--supplement", action="append", type=Path, default=[], help="附加实测回执的硬盘绝对路径或 artifacts 相对路径")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     root = args.artifacts_root.resolve()
     if args.selector_regression:
         require(not args.comparison and not args.supplement, "独立无训练交付只接收回归目录")
-        run, result = selector_review(root, args.selector_regression, args.transfer_selection)
+        run, result = selector_review(root, args.selector_regression, args.transfer_selection, args.transfer_inference)
         print(json.dumps(register(root, run, result) if args.apply else result, ensure_ascii=False, indent=2))
         return
-    require(args.transfer_selection is None, "--transfer-selection 需要 --selector-regression")
+    require(args.transfer_selection is None and args.transfer_inference is None, "双模型证据需要 --selector-regression")
     if args.comparison is None:
         require(not args.apply, "登记时请选定 --comparison")
         location = root / NODE / "03_验收证据"

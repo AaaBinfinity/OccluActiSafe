@@ -32,7 +32,8 @@ class DirectionArchiveTests(unittest.TestCase):
         run, result = archive.selector_review(self.root, regression)
         self.assertFalse(run.exists())
         self.assertEqual(0, result["training_updates"])
-        self.assertEqual(0, result["model_forward_passes"])
+        self.assertEqual(0, result["offline_selection_forward_passes"])
+        self.assertIsNone(result["separate_hardware_replay"])
         self.assertEqual(result["regression_tests"], {"全仓单元测试.log": 3})
         self.assertNotIn("training_arms", result)
         _, row = archive.proposal(self.root, {"entries": []}, run, "a" * 64)
@@ -152,7 +153,28 @@ class DirectionArchiveTests(unittest.TestCase):
             archive.layout.write(directory / "双模型选模产物与哈希.json",
                                  {p.name:archive.layout.sha(p) for p in directory.iterdir() if p.stem!="双模型选模产物与哈希"})
         freeze()
-        self.assertFalse(archive.transfer_evidence(self.root,directory)[1]["decision"]["additional_single_trajectory_candidate"])
+        _, transfer = archive.transfer_evidence(self.root,directory)
+        self.assertFalse(transfer["decision"]["additional_single_trajectory_candidate"])
+        hardware = self.node / "03_验收证据" / ("n21_transfer_inference_" + "d"*32)
+        hardware.mkdir()
+        raw = hardware / "逐次耗时.csv"
+        raw.write_bytes(b"test")
+        measured = {"status":"verified","warmup":20,"measured_per_config":200,"rows":[]}
+        for s in sets:
+            hashes = {arm:next(d for p,d in record.items() if Path(p).name == "best.pt") for arm,record in s["sources"].items()}
+            measured["rows"].append({"seed":s["seed"],"status":"verified","checkpoints":hashes,"batch1_replay":{"count":1},
+                                     "original_batch_replay":{"count":64},"p50_ms":3.,"p95_ms":5.,"max_ms":8.})
+        receipt = hardware / "双模型离线推理与回放核验.json"
+        def freeze_timing():
+            archive.layout.write(receipt, measured)
+            archive.layout.write(hardware/"双模型推理产物与哈希.json", {p.name:archive.layout.sha(p) for p in (raw,receipt)})
+        freeze_timing()
+        _, replay = archive.transfer_inference_evidence(self.root,hardware,transfer)
+        self.assertEqual(len(replay["rows"]),3)
+        measured["rows"][0]["checkpoints"][archive.ENDPOINT] = "e"*64
+        freeze_timing()
+        with self.assertRaisesRegex(ValueError, "时延权重"):
+            archive.transfer_inference_evidence(self.root,hardware,transfer)
         result["unchanged_oracle"][0]["identical_targets"]=11807
         freeze()
         with self.assertRaisesRegex(ValueError, "改变"):
