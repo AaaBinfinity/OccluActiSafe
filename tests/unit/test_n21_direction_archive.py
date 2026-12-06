@@ -45,6 +45,24 @@ class DirectionArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "原件改变"):
             archive.selector_review(self.root, regression)
 
+    def test_regression_evidence_only_adds_declared_mechanism_runs_and_all_its_sources(self):
+        regression = self.node / "03_验收证据/回归"
+        slug = "unit_" + "e" * 32
+        approved = archive.layout.node_folder("N17") / "04_开发与复核/本机入口机制图" / slug
+        measure = self.root / approved
+        measure.mkdir(parents=True)
+        for name in ("机制图片.png", "原始输入.json"):
+            (measure / name).write_bytes(b"unit fixture")
+        test_index = regression / "回归新增物理目录.json"
+        archive.layout.write(test_index, {"paths": [approved.as_posix()]})
+        records, counts = archive.regression_outputs(self.root, regression)
+        self.assertEqual({approved.as_posix(): 1}, counts)
+        self.assertEqual({item["path"] for item in records}, {(approved / name).as_posix()
+                         for name in ("机制图片.png", "原始输入.json")})
+        archive.layout.write(test_index, {"paths": [approved.parent.as_posix()]})
+        with self.assertRaisesRegex(ValueError, "单个机制运行"):
+            archive.regression_outputs(self.root, regression)
+
     def make_training_and_score(self):
         train = self.node / "02_运行产物" / ("n21_rc_comparison_target_frame_residual_train_" + "a" * 32)
         training_index = train / "evidence_index.json"

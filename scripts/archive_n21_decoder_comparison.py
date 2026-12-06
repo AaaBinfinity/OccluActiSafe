@@ -122,6 +122,31 @@ def transfer_evidence(root, directory):
                        "decision": decision, "unchanged_oracle": report["unchanged_oracle"]}
 
 
+def regression_outputs(root, regression):
+    path = regression / "回归新增物理目录.json"
+    if not path.exists():
+        return [], {}
+    folders = layout.read(path)["paths"]
+    require(isinstance(folders, list) and len(folders) == len(set(folders)), "回归新增目录清单重复或类型不符")
+    approved = {layout.node_folder("N11") / "04_开发与复核/n11_pipeline_checks": r"[0-9a-f]{32}",
+                layout.node_folder("N17") / "04_开发与复核/本机入口机制图": r"unit_[0-9a-f]{32}"}
+    items, counts = [], {}
+    for name in sorted(folders):
+        rel = Path(name)
+        require(rel.parent in approved and re.fullmatch(approved[rel.parent], rel.name),
+                f"回归产物须为本次 N11 或 N17 的单个机制运行：{name}")
+        folder = layout.bounded(root, rel)
+        require(folder == (root / rel).resolve() and folder.is_dir() and folder.resolve() == folder,
+                "回归目录跨过真实物理路径")
+        files = sorted(f for f in folder.rglob("*") if f.is_file())
+        require(files and all(f == f.resolve() for f in files), "回归机制运行中缺原件或存在链接")
+        items.extend(evidence(root, f) for f in files)
+        pictures = list(images.artifact_images(root, rel))
+        require(all(re.search(r"[\u4e00-\u9fff]", p.stem) for p in pictures), "回归机制图未使用中文名")
+        counts[rel.as_posix()] = len(pictures)
+    return items, counts
+
+
 def selector_review(root, regression, transfer=None):
     """交付已实测的无训练诊断与全仓回归。生成的索引独立于任何新训练的结果。"""
     directory = root / NODE / "03_验收证据"
@@ -142,6 +167,9 @@ def selector_review(root, regression, transfer=None):
     require("全仓单元测试.log" in outcomes and outcomes["全仓单元测试.log"] > 0,
             "缺明确通过且无跳过的全仓单元测试日志")
     identity = [SELECTOR_DIGEST, layout.sha(regression / "全仓单元测试.log")]
+    regression_files, regression_counts = regression_outputs(root, regression)
+    if (regression / "回归新增物理目录.json").is_file():
+        identity.append(layout.sha(regression / "回归新增物理目录.json"))
     sources = [diagnostic, regression]
     transfer_summary = None
     if transfer is not None:
@@ -154,7 +182,7 @@ def selector_review(root, regression, transfer=None):
                  "training_updates": 0, "model_forward_passes": 0, "existing_seed_predictions": list(SEEDS),
                  "validated_targets_per_seed": 11808, "target_seed_pairs": 35424, "regression_tests": outcomes,
                  "diagnostic_index": evidence(root, diagnostic / "诊断证据与哈希.json"), "transfer_comparison": transfer_summary,
-                 "figure_counts": counts, "supplementary_files": extra}
+                 "figure_counts": {**counts, **regression_counts}, "supplementary_files": extra + regression_files}
 
 
 def target_frame_training(root, report, supplements):
