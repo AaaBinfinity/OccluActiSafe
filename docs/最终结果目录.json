@@ -802,6 +802,16 @@
       "directory": "节点资料/N20_官方HiVT基线/01_最终结果/last_n20_hivt_delivery_20261206",
       "evidence_file": "三种子结果与证据索引.json",
       "evidence_sha256": "ff39f75d83c8d4e4ea8b9a3eb6ece6ef3f4424ee56338c2e98efe87c4b690bc1"
+    },
+    {
+      "node": "N21",
+      "purpose": "RC-STGT三种子离线TFD训练、恢复、来源掩码与模型门控、预测原值和独立验证",
+      "original_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_rc_delivery_20261206",
+      "physical_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_rc_delivery_20261206",
+      "legacy_directory": "last_n21_rc_delivery_20261206",
+      "directory": "节点资料/N21_可靠性时空图预测/01_最终结果/last_n21_rc_delivery_20261206",
+      "evidence_file": "三种子轨迹预测与证据索引.json",
+      "evidence_sha256": "5ce66b406e021f756e774ad2dbcc2f5aaac1ab6b5c416d162bcc7d877685055a"
     }
   ],
   "retired_entries": [
