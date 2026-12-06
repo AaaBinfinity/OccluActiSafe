@@ -1,0 +1,26 @@
+action: check
+dataset_root: H:/OccluActiSafeDataset
+cache: artifacts/节点资料/N21_可靠性时空图预测/02_运行产物/n21_tfd_input_20261206_v1
+output: artifacts/节点资料/N21_可靠性时空图预测/02_运行产物
+seeds: [17, 29, 43]
+epochs: 3
+batch_size: 64
+microbatch_size: 64
+learning_rate: 0.0003
+weight_decay: 0.01
+gradient_clip: 1.0
+warmup_epochs: 5
+warmup_start_ratio: 0.1
+cosine_min_lr: 0.000001
+schedule_epochs: 80
+historical_steps: 50
+future_steps: 50
+num_modes: 6
+hidden_dim: 128
+attention_heads: 8
+ffn_dim: 256
+temporal_layers: 2
+spatial_layers: 2
+neighbor_radius_m: 60.
+map_features: 12
+dropout: 0.1
