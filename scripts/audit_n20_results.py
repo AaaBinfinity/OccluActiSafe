@@ -15,14 +15,14 @@ from prepare_n20_data import default_locations, file_sha, write_json
 from occluactisafe.evaluation.hivt_result_audit import CATEGORIES, SEEDS, audit_results
 
 
-def resolve_runs(given, runs_root):
+def resolve_runs(given, runs_root, pattern="n20_hivt_*"):
     result = {}
     for seed in SEEDS:
         name = f"seed_{seed}"
         if given:
             sources = [r / name for r in given if (r / name / "result.json").is_file()]
         else:
-            sources = [p.parent for p in runs_root.glob(f"n20_hivt_*/{name}/result.json")]
+            sources = [p.parent for p in runs_root.glob(f"{pattern}/{name}/result.json")]
         completed = []
         for p in sources:
             status = json.loads((p / "result.json").read_bytes())
@@ -34,7 +34,7 @@ def resolve_runs(given, runs_root):
     return result
 
 
-def render_examples(root, summary, examples):
+def render_examples(root, summary, examples, *, model_name="HiVT", comparison_displacements=None):
     plt.rcParams.update({"font.sans-serif": ["Microsoft YaHei", "SimHei", "DejaVu Sans"], "axes.unicode_minus": False,
                          "svg.fonttype": "none", "path.simplify": False})
     outputs = []
@@ -99,9 +99,12 @@ def render_examples(root, summary, examples):
     fig, axes = plt.subplots(1,3,figsize=(12,4),sharey=True,layout="constrained")
     for axis,seed in zip(axes,SEEDS):
         record=summary["seeds"][str(seed)]["endpoint_displacements"]
-        for field,label,color in zip(("ground_truth_m","hivt_top_mode_m","n07_gru_top_mode_m"),
-                                     ("真实标签","HiVT","N07 GRU"),palette):
+        current = "hivt_top_mode_m" if model_name=="HiVT" else "rc_stgt_top_mode_m"
+        for field,label,color in zip(("ground_truth_m",current,"n07_gru_top_mode_m"),
+                                     ("真实标签",model_name,"N07 GRU"),palette):
             axis.plot(record["percentiles"],record[field],marker="o",color=color,label=label)
+        if comparison_displacements:
+            axis.plot(record["percentiles"],comparison_displacements[str(seed)],marker="s",color=palette[3],label="N20 HiVT")
         axis.set(xlabel="位移分位（%）",xticks=record["percentiles"],title=f"种子 {seed}")
     axes[0].set_ylabel("距历史末点的五秒位移（米）")
     axes[-1].legend()

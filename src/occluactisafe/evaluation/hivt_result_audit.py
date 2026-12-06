@@ -106,7 +106,9 @@ def audit_updates(rows, seed, count, epochs, batch, lr, budget):
                     (index + 1, e + 1, b + 1), "训练步序不一致")
             require(json.loads(row["batch_target_indices"]) == wanted and int(row["target_count"]) == len(wanted),
                     f"目标曝光缺失、重复或顺序不同：{seed}/{e+1}/{b+1}")
-            require(float(row["learning_rate"]) == lr, "实测学习率偏离配方")
+            expected_lr = lr(index + 1) if callable(lr) else lr
+            require(math.isclose(float(row["learning_rate"]),expected_lr,rel_tol=0,abs_tol=1e-14),
+                    "实测学习率偏离配方")
             for field, value in row.items():
                 if field != "batch_target_indices":
                     require(math.isfinite(float(value)), f"缺少有限逐步记录 {field}")
@@ -126,7 +128,8 @@ def audit_updates(rows, seed, count, epochs, batch, lr, budget):
             "measured_step_maxima": peak, "last_logged_elapsed_s": last_time}
 
 
-def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
+def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07,
+               *, training_cache_id=None, learning_rate=None):
     result = read(seed_dir / "result.json")
     run = seed_dir.parent
     manifest, env = read(run / "manifest.json"), read(run / "environment.json")
@@ -135,7 +138,7 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
             (seed, 1239, 3), "种子未完成原定训练")
     require(env["device"] == "cuda:0" and env["mode"] == "gpu_acceptance" and env["name"] == contract["environment"]["name"],
             "非原定 CUDA 验收环境")
-    require(contract["data"]["cache_sha256"] == val.cache_sha256 and
+    require(contract["data"]["cache_sha256"] == (training_cache_id or val.cache_sha256) and
             contract["data"]["manifest_sha256"] == file_sha(cache / "manifest.json"), "训练缓存身份不同")
     require((contract["data"]["train_targets"], contract["data"]["validation_targets"]) == (count, len(keys)),
             "训练回执的数据分母不符")
@@ -148,7 +151,8 @@ def audit_seed(seed_dir, seed, keys, independent_truth, val, cache, count, n07):
         verified[file] = file_sha(seed_dir / file)
         require(verified[file] == result[key], f"{file} 哈希不符")
     raw_steps = table(seed_dir / "step_metrics.csv")
-    updates = audit_updates(raw_steps, seed, count, 3, 64, recipe["learning_rate"], contract["budget"])
+    updates = audit_updates(raw_steps, seed, count, 3, 64,
+                            recipe["learning_rate"] if learning_rate is None else learning_rate, contract["budget"])
     ref_steps = table(n07 / f"seed_{seed}" / "step_metrics.csv")
     require(len(ref_steps) == len(raw_steps), "N07 与 N20 实测更新次数不相同")
     for i,(previous,current) in enumerate(zip(ref_steps,raw_steps)):
