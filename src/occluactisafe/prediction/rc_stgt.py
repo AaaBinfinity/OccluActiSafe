@@ -12,6 +12,9 @@ from .spatial import GraphAttentionBlock, relation_graph
 from .temporal import TemporalEncoder
 
 
+TARGET_FRAME_MIN_SPEED_MPS = 1.0
+
+
 class RCSTGT(nn.Module):
     def __init__(self, *, historical_steps=50, future_steps=50, num_modes=6, map_features=12,
                  hidden_dim=128, dropout=.1, attention_heads=8, ffn_dim=256,
@@ -22,7 +25,7 @@ class RCSTGT(nn.Module):
             raise ValueError("时域、层数、模式数及维度必须为正")
         if hidden_dim%attention_heads or neighbor_radius_m<=0:
             raise ValueError("头宽或邻接半径非法")
-        if decoder not in ("direct", "incremental", "velocity_residual"):
+        if decoder not in ("direct", "incremental", "velocity_residual", "target_frame_residual"):
             raise ValueError("未知的轨迹解码方式")
         if isinstance(future_dt_s, bool) or not math.isfinite(future_dt_s) or future_dt_s <= 0:
             raise ValueError("未来采样间隔必须为有限正秒数")
@@ -81,9 +84,18 @@ class RCSTGT(nn.Module):
         lanes,lane_valid=self.map(real("lane_vectors"),mask("lane_mask"))
         z=self.cross(z,usable,lanes,lane_valid)
         delta=self.displacement(z[:,:,None]+self.mode.weight).reshape(b,n,self.num_modes,self.future_steps,2)
-        if self.decoder == "velocity_residual":
+        if self.decoder in ("velocity_residual", "target_frame_residual"):
             # 速度为米/秒，每格增加速度乘以秒数；缺测时保留学习到的逐步位移。
             known_velocity = torch.where((usable & velocity_known)[..., None], velocity, 0.)
+            if self.decoder == "target_frame_residual":
+                speed = torch.linalg.vector_norm(known_velocity, dim=-1)
+                forward = known_velocity / speed.clamp_min(TARGET_FRAME_MIN_SPEED_MPS)[..., None]
+                cos_yaw, sin_yaw = forward[:, :, None, None, :].unbind(-1)
+                longitudinal, left = delta.unbind(-1)
+                rotated = torch.stack((cos_yaw * longitudinal - sin_yaw * left,
+                                       sin_yaw * longitudinal + cos_yaw * left), dim=-1)
+                use_direction = speed >= TARGET_FRAME_MIN_SPEED_MPS
+                delta = torch.where(use_direction[:, :, None, None, None], rotated, delta)
             delta = delta + known_velocity[:, :, None, None, :] * self.future_dt_s
         if self.decoder != "direct":
             delta = delta.cumsum(dim=3)

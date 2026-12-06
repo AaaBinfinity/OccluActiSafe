@@ -2,7 +2,7 @@
 import torch
 
 from .rc_stgt import RCSTGT
-from .rc_train import COMPARISON_DECODERS, MODEL_FIELDS
+from .rc_train import COMPARISON_DECODERS, MODEL_FIELDS, validate_target_frame_recipe
 
 
 def load_rc_for_inference(checkpoint, manifest, *, seed):
@@ -12,6 +12,8 @@ def load_rc_for_inference(checkpoint, manifest, *, seed):
         raise ValueError("检查点版本、种子或训练契约与运行清单不一致")
     recipe = payload["contract"]["recipe"]
     config = manifest["config"]
+    validate_target_frame_recipe(recipe)
+    validate_target_frame_recipe(config)
     options = {}
     for key in MODEL_FIELDS:
         if key not in recipe or key not in config or recipe[key] != config[key]:

@@ -19,6 +19,7 @@ from occluactisafe.common.run_manifest import _source_identity
 from occluactisafe.experiments.detector_server import execution_lock
 from .evaluate import sha256, write_json
 from .hivt_train import BUDGET, evaluate, preserve_best, resumed_elapsed, write_table
+from .rc_stgt import TARGET_FRAME_MIN_SPEED_MPS
 from .telemetry import StepLog
 from .train import enforce_budget, load_checkpoint, rng_state, restore_rng, save_checkpoint, working_set_bytes
 from .training_plots import render_training_plots
@@ -29,20 +30,38 @@ MODEL_FIELDS = ("historical_steps", "future_steps", "num_modes", "hidden_dim", "
                 "attention_heads", "ffn_dim", "temporal_layers", "spatial_layers", "neighbor_radius_m")
 SCHEDULE_FIELDS = ("learning_rate", "warmup_epochs", "warmup_start_ratio", "cosine_min_lr", "schedule_epochs")
 COMPARISON_DECODERS = {"constant_lr": "direct", "incremental": "incremental", "velocity_residual": "velocity_residual",
-                       "endpoint_supervision": "velocity_residual"}
+                       "endpoint_supervision": "velocity_residual", "target_frame_residual": "target_frame_residual"}
 
 
 def comparison_config(base, arm):
-    """在已冻结的 N21 配方上构造三项开发对照；原任务和检查点保留原日程。"""
+    """从冻结 N21 配方构造指定对照，保留原任务与检查点的日程。"""
     if arm not in COMPARISON_DECODERS:
         raise ValueError("未知的开发对照")
     if base != read_config(CONFIG):
         raise ValueError("开发对照须继承冻结 N21 原配方")
     config = {**base, "comparison_arm": arm, "schedule_kind": "constant", "decoder": COMPARISON_DECODERS[arm],
               "future_dt_s": 0.1}
-    if arm == "endpoint_supervision":
+    if arm in ("endpoint_supervision", "target_frame_residual"):
         config["endpoint_loss_weight"] = .25
+    if arm == "target_frame_residual":
+        config["target_frame_min_speed_mps"] = TARGET_FRAME_MIN_SPEED_MPS
     return config
+
+
+def validate_target_frame_recipe(recipe):
+    arm = recipe.get("comparison_arm")
+    decoder = recipe.get("decoder")
+    speed = recipe.get("target_frame_min_speed_mps")
+    if "target_frame_residual" not in (arm, decoder):
+        if "target_frame_min_speed_mps" in recipe:
+            raise ValueError("仅目标行进系解码可声明 target_frame_min_speed_mps")
+        return
+    if arm != decoder:
+        raise ValueError("目标行进系的 comparison_arm 与 decoder 不一致")
+    if isinstance(speed, bool) or speed != TARGET_FRAME_MIN_SPEED_MPS:
+        raise ValueError("target_frame_min_speed_mps 与冻结速度阈值不符")
+    if recipe.get("endpoint_loss_weight") != .25:
+        raise ValueError("目标行进系的终点监督权重与冻结配方不符")
 
 
 def read_config(path=CONFIG):
@@ -298,6 +317,7 @@ def train_seed(cfg, train, val, model_factory, loss_fn, dest, device, contract, 
 
 
 def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
+    validate_target_frame_recipe(cfg)
     action=action or cfg["action"]
     if action not in ("check","train","resume") or (action=="resume") != bool(resume):
         raise ValueError("恢复操作必须指定对应的 latest.pt")
@@ -358,6 +378,8 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
             recipe.update({k:cfg[k] for k in ("comparison_arm","schedule_kind","decoder","future_dt_s")})
             if "endpoint_loss_weight" in cfg:
                 recipe["endpoint_loss_weight"] = cfg["endpoint_loss_weight"]
+            if label == "target_frame_residual":
+                recipe["target_frame_min_speed_mps"] = cfg["target_frame_min_speed_mps"]
         contract={"data":ident,"budget":budget,"recipe":recipe,
                   "source_files":{p.relative_to(PROJECT_ROOT).as_posix():sha256(p) for p in sorted(paths)},
                   "environment":{k:env[k] for k in ("torch","cuda_build","cudnn","name","capability")},
