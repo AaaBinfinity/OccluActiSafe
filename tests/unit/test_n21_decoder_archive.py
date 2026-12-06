@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -97,6 +98,75 @@ class DecoderArchiveTests(unittest.TestCase):
         (self.run / "新误差图.svg").write_bytes(b"no source")
         with self.assertRaisesRegex(ValueError, "来源"):
             archive.inspect(self.root, self.run)
+
+    def endpoint_fixture(self):
+        trial = self.node / "02_运行产物" / ("n21_rc_comparison_endpoint_supervision_train_" + "c" * 32)
+        shutil.copytree(self.runs["velocity_residual"], trial)
+        archive.layout.write(trial / "status.json", {"status": "completed", "run_id": trial.name,
+                                                  "requested_seeds": list(archive.SEEDS)})
+        evidence_index = self.index_files(trial, "evidence_index.json")
+        sources = {str(evidence_index): archive.layout.sha(evidence_index)}
+        records, training, diagnostic_rows = [], [], []
+        for seed in archive.SEEDS:
+            path = trial / f"seed_{seed}"
+            records.append({"arm": archive.ENDPOINT, "seed": seed, "directory": str(path)})
+            hashes = {f: archive.layout.sha(path / f) for f in archive.SEED_FILES}
+            training.append({"seed": seed, "sha256": {k: v for k, v in hashes.items() if k != "per_agent_metrics.csv"}})
+            diagnostic_rows.append({"seed": seed, "source_sha256": hashes.copy()})
+            sources.update({str(path / f): hashes[f] for f in ("result.json", "best.pt", "validation_predictions.npz",
+                                                              "per_agent_metrics.csv")})
+        run = self.node / "03_验收证据" / ("n21_endpoint_trial_" + "c" * 32)
+        run.mkdir()
+        report = run / archive.ENDPOINT_REPORT
+        metrics = {"overall": {m: {"mean": 1.0} for m in ("MissRate", "minADE_m", "minFDE_m")}}
+        archive.layout.write(report, {"domain": "TFD model_val", "status": "verified", "unique_targets": 11808,
+                                      "target_seed_pairs": 35424, "seeds": list(archive.SEEDS), "score_sources": sources,
+                                      "runs": {archive.ENDPOINT: records}, "training": training,
+                                      "summary": {archive.ENDPOINT: metrics, "velocity_residual": metrics},
+                                      "decision": {"checks": {"lower_5s_MissRate": False, "nonincreasing_minADE": True,
+                                                             "nonincreasing_minFDE": True},
+                                                   "replace_velocity_residual_for_TFD_development": False}})
+        (run / "逐目标三个模型五秒误差与漏预测.csv").write_bytes(b"raw")
+        img = run / "终点监督误差图.png"
+        img.write_bytes(b"unit")
+        archive.layout.write(run / "图表来源与哈希.json", {"outputs": [{"file": img.name, "sha256": archive.layout.sha(img)}],
+                                                        "sources": {report.name: archive.layout.sha(report)}})
+        self.index_files(run, archive.ENDPOINT_SCORES)
+        diag = self.node / "03_验收证据" / ("n21_endpoint_misses_" + "d" * 32)
+        archive.layout.write(diag / "分时域与五秒终点漏预测诊断.json", {"status": "verified", "validation_targets": 11808,
+                                                            "per_seed": {trial.name: diagnostic_rows}})
+        for f in ("逐目标各时域终点与方向原值.csv", "五秒长尾轨迹与六模式原值.json"):
+            (diag / f).write_bytes(b"raw")
+        archive.layout.write(diag / "图表来源与哈希.json", {"outputs": []})
+        self.index_files(diag, "诊断产物与哈希.json")
+        return run, diag
+
+    def test_endpoint_is_separate_and_preserves_negative_outcome_and_weights(self):
+        endpoint, diag = self.endpoint_fixture()
+        _, result = archive.inspect(self.root, endpoint, [diag])
+        details = result["training_arms"][archive.ENDPOINT]
+        self.assertIs(details["decision"]["replace_velocity_residual_for_TFD_development"], False)
+        self.assertEqual(len(details["weights"]), 3)
+        for row in details["weights"]:
+            for name in ("best.pt", "latest.pt"):
+                self.assertEqual(archive.layout.sha(self.root / row[name]["path"]), row[name]["sha256"])
+        old, original = archive.proposal(self.root, {"entries": []}, self.run, "a" * 64)
+        updated, new = archive.proposal(self.root, old, endpoint, "b" * 64)
+        self.assertEqual(updated["entries"], [original, new])
+        self.assertNotEqual(original["directory"], new["directory"])
+        self.assertEqual(new["evidence_file"], archive.ENDPOINT_INDEX)
+
+    def test_endpoint_requires_matching_diagnostic_and_seed_sources(self):
+        endpoint, diag = self.endpoint_fixture()
+        with self.assertRaisesRegex(ValueError, "独立漏预测诊断"):
+            archive.inspect(self.root, endpoint)
+        diagnostic = diag / "分时域与五秒终点漏预测诊断.json"
+        data = archive.layout.read(diagnostic)
+        next(iter(data["per_seed"].values()))[0]["source_sha256"]["best.pt"] = "a" * 64
+        archive.layout.write(diagnostic, data)
+        self.index_files(diag, "诊断产物与哈希.json")
+        with self.assertRaisesRegex(ValueError, "实物不同"):
+            archive.inspect(self.root, endpoint, [diag])
 
     @unittest.skipUnless(os.name == "nt", "Windows 实物联接")
     def test_temp_disk_register_twice_preserves_old_entries_images_and_navigation(self):
