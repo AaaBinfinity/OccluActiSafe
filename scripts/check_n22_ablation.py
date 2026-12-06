@@ -36,12 +36,13 @@ def verify(cache, run, out):
     weight = torch.load(run/"best.pt",map_location="cpu",weights_only=True)["model"]
     original.load_state_dict(weight)
     values, arrays = {}, {}
+    # 与真实训练/验证一样，在 inference_mode 外构造和恢复参数，前向才关闭梯度。
+    models={arm:make_variant(arm).eval() for arm in ("full",*ARMS)}
+    for model in models.values():
+        model.load_state_dict({name:weight[name] for name in model.state_dict()},strict=True)
     with torch.inference_mode():
         reference = original(features,True)
-        for arm in ("full",*ARMS):
-            model=make_variant(arm).eval()
-            selected = {name:weight[name] for name in model.state_dict()}
-            model.load_state_dict(selected, strict=True)
+        for arm,model in models.items():
             observed=model(features,True)
             if arm=="full":
                 for name in reference:
@@ -51,7 +52,7 @@ def verify(cache, run, out):
             for name in ("pred","mode_logits","weights","prediction_valid","gate_weight"):
                 arrays[f"{arm}_{name}"]=observed[name].numpy()
             values[arm]=dict(registered_parameters=sum(p.numel() for p in model.parameters()),
-                 copied_parameter_tensors=len(selected),max_difference_from_full_m=
+                 copied_parameter_tensors=len(model.state_dict()),max_difference_from_full_m=
                  float((reference["pred"]-observed["pred"]).abs().max()),
                  roadside_gate_nonzero_cells=int((observed["gate_weight"][...,1]>0).sum()))
     projected=arrays["full_pred"][:,0] + features["target_origin"][:,None,None]
