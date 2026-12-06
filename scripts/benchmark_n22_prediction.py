@@ -53,13 +53,21 @@ def prepare_inputs(root):
     history = np.ascontiguousarray(sample["features"][i:i+1, :, :2])
     if not np.allclose(gru["anchor_position"], graph["target_origin"], rtol=0, atol=1e-8):
         raise ValueError("TFD 首个目标的 N04/N20 原点不同")
-    raw = {"cv": (history, sample["history_times"], gru["observed_mask"], .1*np.arange(1, 51)),
-           "gru": gru, "hivt": graph, "rc": rc}
+    cv_mask = gru["observed_mask"] & gru["feature_mask"][..., :2].all(axis=-1)
+    raw = {"cv": (history, sample["history_times"], cv_mask, .1*np.arange(1, 51)),
+           "gru": gru, "hivt": graph, "rc": rc, "model_val": bank,
+           "n07_cache": root / "artifacts/节点资料/N07_GRU训练/01_最终结果/last_n07_fcb1259dedf24738a9265586e9f4df38/model_val_cache.npz"}
     identity = dict(target=key, raw_history_hash=sample["input_hash"], scaler_sha256=sha256(scaler_file),
                     cache_sha256=bank.cache_sha256, observed_actors=int(rc["agent_mask"].sum()),
                     lanes=int(graph["lane_mask"].sum()), history_steps=50, future_steps=50,
                     relative_step_seconds=.1, padded_actors=int(rc["agent_mask"].shape[1]))
     return raw, identity
+
+
+def gru_inputs(data, device):
+    dtypes = {"anchor_position": torch.float64, "feature_mask": torch.bool, "observed_mask": torch.bool,
+              "categories": torch.long}
+    return {k: torch.as_tensor(data[k], device=device, dtype=dtypes.get(k, torch.float32)) for k in INPUTS}
 
 
 def model_call(arm, seed_dir, raw, device, expected_weight):
@@ -77,12 +85,7 @@ def model_call(arm, seed_dir, raw, device, expected_weight):
     if arm == "gru":
         model = MultiModalGRU(future_steps=50, **contract["model"])
         def invoke():
-            tensors = {}
-            for k in INPUTS:
-                dtype = (torch.bool if k in ("feature_mask", "observed_mask") else torch.float64 if k == "anchor_position"
-                         else torch.long if k == "categories" else torch.float32)
-                tensors[k] = torch.as_tensor(raw["gru"][k], device=device, dtype=dtype)
-            out = model(**tensors)
+            out = model(**gru_inputs(raw["gru"], device))
             return tuple(out[k].cpu().numpy() for k in ("pred", "weights", "prediction_valid"))
     elif arm == "hivt":
         model = HiVTAdapter(**{k: contract["recipe"][k] for k in MODEL_KEYS})
@@ -99,6 +102,34 @@ def model_call(arm, seed_dir, raw, device, expected_weight):
     model.load_state_dict(payload["model"])
     model.to(device).eval()
     return model, invoke, str(device)
+
+
+@torch.inference_mode()
+def replay_formal_batch(arm, model, raw, device, expected_xy, expected_weights):
+    """单条预测超差时单列重放原64条的第一批，保持原始单条判定和计时。"""
+    bank = raw["model_val"]
+    if arm == "gru":
+        path = raw["n07_cache"]
+        if sha256(path) != "abfd44b1f229c640c21bfb91040035bb2bab94619d93f283d67c871918a69c77":
+            raise ValueError("原 GRU 验证输入身份改变")
+        with np.load(path) as source:
+            history = {k: source[k][:64] for k in INPUTS}
+        out = model(**gru_inputs(history, device))
+        xy = out["pred"][0].cpu().numpy()
+        weights = out["weights"][0].cpu().numpy()
+    elif arm == "hivt":
+        history = bank.base.inputs(slice(0, 64))
+        out = model(history)
+        xy = out.xy[0].cpu().numpy().astype(np.float64) + history["target_origin"][0]
+        weights = out.weights[0].cpu().numpy()
+    else:
+        history = bank.inputs(slice(0, 64))
+        out = model(device_inputs(history, device))
+        xy = out["pred"][0, 0].cpu().numpy().astype(np.float64) + history["target_origin"][0]
+        weights = out["weights"][0, 0].cpu().numpy()
+    return {"batch": 64, "max_difference_m": float(np.abs(xy-expected_xy).max()),
+            "max_probability_difference": float(np.abs(weights-expected_weights).max()),
+            "top_mode_equal": int(weights.argmax()) == int(expected_weights.argmax())}
 
 
 def timed(invoke, cuda, samples=REPETITIONS, warmup=WARMUP):
@@ -125,7 +156,9 @@ def expected_prediction(arm, folder, source_hashes, key):
         if sha256(path) != source_hashes[path.name]:
             raise ValueError("原评分预测哈希有变")
         with np.load(path) as archive:
-            return archive["predictions"][0]
+            logits = archive["logits"][0].astype(np.float64)
+            exp_scores = np.exp(logits - logits.max())
+            return archive["predictions"][0], exp_scores / exp_scores.sum()
     path = folder / "predictions.csv"
     if sha256(path) != source_hashes[path.name]:
         raise ValueError("原 CV 预测哈希有变")
@@ -139,13 +172,13 @@ def expected_prediction(arm, folder, source_hashes, key):
                 points[t] = (float(row["local_x_m"]), float(row["local_y_m"]))
     if set(points) != set(range(1, 51)):
         raise ValueError("原 CV 目标缺少五秒内的预测")
-    return np.array([[points[t] for t in range(1, 51)]])
+    return np.array([[points[t] for t in range(1, 51)]]), np.ones(1)
 
 
 def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device):
     gc.collect()
     torch.cuda.empty_cache()
-    reference = expected_prediction(arm, seed_dir, hashes, key)
+    reference, expected_weights = expected_prediction(arm, seed_dir, hashes, key)
     weight_sha = hashes.get("best.pt")
     model, invoke, label = model_call(arm, seed_dir, raw, device, weight_sha)
     gpu = model is not None
@@ -154,14 +187,22 @@ def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device):
     peak = torch.cuda.max_memory_allocated() if gpu else 0
     params = sum(p.numel() for p in model.parameters()) if gpu else 0
     modes = 6 if gpu else 1
-    if (xy.shape != (1, modes, 50, 2) or not np.isfinite(xy).all() or not valid.all()
+    if (xy.shape != (1, modes, 50, 2) or not np.isfinite(xy).all() or valid.shape != (1,) or not valid.all()
+            or weights.shape != (1, modes) or not np.isfinite(weights).all() or (weights < 0).any()
             or not np.allclose(weights.sum(-1), 1, rtol=0, atol=1e-6)):
         raise ValueError("输出形状、有限性或概率异常")
     delta = float(np.max(np.abs(reference - xy[0])))
+    weight_delta = float(np.max(np.abs(expected_weights - weights[0])))
+    same_top_mode = int(expected_weights.argmax()) == int(weights[0].argmax())
+    valid_replay = delta <= 1e-4 and weight_delta <= 1e-5 and same_top_mode
+    original_batch = None
+    if gpu and not valid_replay:
+        original_batch = replay_formal_batch(arm, model, raw, device, reference, expected_weights)
     return {"arm": arm, "seed": seed, "device": label, "K": modes, "parameters": params,
-            "status": "verified" if delta <= 1e-4 else "prediction_mismatch",
+            "status": "verified" if valid_replay else "prediction_mismatch", "original_batch_replay": original_batch,
             "cuda_peak_allocated_bytes": peak, "p50_ms": float(np.median(ms)), "p95_ms": float(np.percentile(ms, 95)),
-            "max_ms": max(ms), "max_difference_from_saved_m": delta, "best_sha256": weight_sha}, ms
+            "max_ms": max(ms), "max_difference_from_saved_m": delta, "max_mode_probability_difference": weight_delta,
+            "top_mode_equal": same_top_mode, "best_sha256": weight_sha}, ms
 
 
 def figures(dest, rows, raw_csv):
@@ -235,7 +276,10 @@ def run(root, matrix):
         write_json(dest / "预测接口时延核验.json", dict(status="verified" if len(verified) == len(expected) else "failed",
                    passed=len(verified), failed=len(expected)-len(verified), matrix_sha256=sha256(receipt), environment=inventory(torch, device),
                    input=input_info, batch=1, warmup=WARMUP, measured_per_config=REPETITIONS, boundary="主机内存已准备的合法输入至主机目标米制轨迹、概率和有效位；含传输与适配器图打包",
-                   exclusions="输入缓存准备、数据读取、检测、通信、风险决策与执行", timings_sha256=sha256(raw_csv), rows=results))
+                   exclusions="输入缓存准备、数据读取、检测、通信、风险决策与执行",
+                   memory="本进程PyTorch实际分配CUDA峰值，含已加载权重。未计驱动、保留池和其他进程。CV使用CPU。",
+                   equivalence="一个目标实测与原验证批量导出的最大坐标差≤0.0001米，最大概率差≤0.00001，最高概率模式一致",
+                   timings_sha256=sha256(raw_csv), rows=results))
     except Exception as error:
         write_json(dest / "运行失败.json", {"status":"failed","error":repr(error)})
         raise
