@@ -1,0 +1,20 @@
+dataset_root: H:/OccluActiSafeDataset
+output: artifacts/节点资料/N22_预测模型统一比较/02_运行产物
+action: check
+arms: [vehicle_only, equal_gate, no_age, no_relation_bias, no_spatial, no_map]
+seeds: [17, 29, 43]
+recipe: configs/experiments/tfd_rc_stgt.yaml
+recipe_sha256: 68d4e8bafb48bb0ed47cf4c5b093d2228b5c232cc6f9873b8ad8061fb1ca2f7f
+baseline_ledgers:
+  cv:
+    path: 节点资料/N05_CV基线/01_最终结果/last_n05_800b5fd8e4f843a8b6e58eba39701a1b/evidence_index.json
+    sha256: 79ce58752afa9eec777638e7436f9652310867cb71d54d1f673ab64eb6c668c6
+  gru:
+    path: 节点资料/N07_GRU训练/01_最终结果/last_n07_fcb1259dedf24738a9265586e9f4df38/evidence_index.json
+    sha256: 4d676f69a3b3ac3004b653c8a03658f5092629ca1c593815fb77c0bfb9fc084b
+  hivt:
+    path: 节点资料/N20_官方HiVT基线/03_验收证据/n20_hivt_delivery_20261206/三种子结果与证据索引.json
+    sha256: ff39f75d83c8d4e4ea8b9a3eb6ece6ef3f4424ee56338c2e98efe87c4b690bc1
+  full:
+    path: 节点资料/N21_可靠性时空图预测/03_验收证据/n21_rc_delivery_20261206/三种子轨迹预测与证据索引.json
+    sha256: 5ce66b406e021f756e774ad2dbcc2f5aaac1ab6b5c416d162bcc7d877685055a
