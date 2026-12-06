@@ -158,9 +158,8 @@ def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device):
             or not np.allclose(weights.sum(-1), 1, rtol=0, atol=1e-6)):
         raise ValueError("输出形状、有限性或概率异常")
     delta = float(np.max(np.abs(reference - xy[0])))
-    if not delta <= 1e-4:
-        raise ValueError(f"实测单目标与原评分批量预测误差 {delta} m 超限")
     return {"arm": arm, "seed": seed, "device": label, "K": modes, "parameters": params,
+            "status": "verified" if delta <= 1e-4 else "prediction_mismatch",
             "cuda_peak_allocated_bytes": peak, "p50_ms": float(np.median(ms)), "p95_ms": float(np.percentile(ms, 95)),
             "max_ms": max(ms), "max_difference_from_saved_m": delta, "best_sha256": weight_sha}, ms
 
@@ -222,18 +221,27 @@ def run(root, matrix):
                 folder = (matrix / row["directory"]).resolve()
                 if not folder.is_relative_to((root / "artifacts").resolve()):
                     raise ValueError("模型验证产物须属于项目硬盘")
-                summary, ms = benchmark_case(arm, seed, folder, row["source_sha256"], raw, input_info["target"], device)
-                writer.writerows((arm, seed, i, value) for i, value in enumerate(ms, 1))
+                try:
+                    summary, ms = benchmark_case(arm, seed, folder, row["source_sha256"], raw, input_info["target"], device)
+                    writer.writerows((arm, seed, i, value) for i, value in enumerate(ms, 1))
+                except (KeyError, ValueError, RuntimeError, OSError) as error:
+                    summary = {"arm": arm, "seed": seed, "status": "failed", "error": repr(error)}
                 f.flush()
                 results.append(summary)
-        figures(dest, results, raw_csv)
-        write_json(dest / "预测接口时延核验.json", dict(status="verified", matrix_sha256=sha256(receipt), environment=inventory(torch, device),
+                write_json(dest / "逐配置进度.json", {"completed_cases": len(results), "results": results})
+        verified = [row for row in results if row["status"] == "verified"]
+        if verified:
+            figures(dest, verified, raw_csv)
+        write_json(dest / "预测接口时延核验.json", dict(status="verified" if len(verified) == len(expected) else "failed",
+                   passed=len(verified), failed=len(expected)-len(verified), matrix_sha256=sha256(receipt), environment=inventory(torch, device),
                    input=input_info, batch=1, warmup=WARMUP, measured_per_config=REPETITIONS, boundary="主机内存已准备的合法输入至主机目标米制轨迹、概率和有效位；含传输与适配器图打包",
                    exclusions="输入缓存准备、数据读取、检测、通信、风险决策与执行", timings_sha256=sha256(raw_csv), rows=results))
     except Exception as error:
         write_json(dest / "运行失败.json", {"status":"failed","error":repr(error)})
         raise
     print(dest)
+    if len(verified) != len(expected):
+        raise RuntimeError(f"性能与预测一致性检查通过 {len(verified)}/{len(expected)}，逐项原值已保留")
 
 
 if __name__ == "__main__":
