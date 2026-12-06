@@ -832,6 +832,26 @@
       "directory": "节点资料/N22_预测模型统一比较/01_最终结果/last_n22_spd_delivery_20261206",
       "evidence_file": "实际图像与标注历史配对评测索引.json",
       "evidence_sha256": "ac6a82ad2f4773732970e7994332895e439e453ef8e6bed1bd97d5c53d83c37b"
+    },
+    {
+      "node": "N21",
+      "purpose": "RC-STGT三种解码与学习率配方的九次训练、独立评分与中文图集",
+      "directory": "节点资料/N21_可靠性时空图预测/01_最终结果/last_n21_decoder_comparison_9662c4658ead4076bd07909cc5acd4ef",
+      "legacy_directory": "last_n21_decoder_comparison_9662c4658ead4076bd07909cc5acd4ef",
+      "original_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_decoder_comparison_9662c4658ead4076bd07909cc5acd4ef",
+      "physical_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_decoder_comparison_9662c4658ead4076bd07909cc5acd4ef",
+      "evidence_file": "解码器训练与独立比较证据索引.json",
+      "evidence_sha256": "60659ae0fbcbb38c45c094012f48198aab4a759a051026711ebdfdf381ed2da7"
+    },
+    {
+      "node": "N21",
+      "purpose": "RC-STGT终点监督的三种子独立开发对照、替换判定与漏预测诊断",
+      "directory": "节点资料/N21_可靠性时空图预测/01_最终结果/last_n21_endpoint_trial_cf43744f037e4fdaa9bb761ee8f3f571",
+      "legacy_directory": "last_n21_endpoint_trial_cf43744f037e4fdaa9bb761ee8f3f571",
+      "original_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_endpoint_trial_cf43744f037e4fdaa9bb761ee8f3f571",
+      "physical_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_endpoint_trial_cf43744f037e4fdaa9bb761ee8f3f571",
+      "evidence_file": "终点监督训练与独立比较证据索引.json",
+      "evidence_sha256": "ba2306debc7dd09c587a0e1f82ae73443ff04f4e26d6c7020710af6f9d41374f"
     }
   ],
   "retired_entries": [
