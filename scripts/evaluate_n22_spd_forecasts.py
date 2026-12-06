@@ -16,7 +16,7 @@ import torch
 from prepare_n22_spd_forecasts import ROOT,unique_finished
 from occluactisafe.evaluation.projection_metrics import records,dump,file_sha,json_line
 from occluactisafe.evaluation.spd_forecast_sources import N07,verified
-from occluactisafe.prediction.spd_window import input_digest,world
+from occluactisafe.prediction.spd_window import Point,history,input_digest,world
 from occluactisafe.evaluation.spd_forecast import coverage,scores
 from occluactisafe.experiments.detector_server import execution_lock
 from occluactisafe.prediction.baselines.gru import MultiModalGRU
@@ -24,6 +24,34 @@ from occluactisafe.prediction.baselines.gru import MultiModalGRU
 WEIGHTS={17:"8fefba47ea4c3fe3e23bc9d6cc4cd2af0e0fce81045eb6891549441241cb6d2e",
          29:"629a253e080cd8f6c4b9f7cc57bd72ab20f1abb5e3cfad3c3dfd06d616d5a518",
          43:"dbe9008e64fad3342d0e0ac345f715684ebc9bf9e88e88b7cad1d8e52c96fbe4"}
+
+
+def future_replacement(model,meta,data,scaler):
+    """在真实历史和实测最佳权重上做负控，两组不同的未来位置必须完全被隔离。"""
+    result={}
+    for r in meta:
+        group=r["role"]+"/"+r["arm"]
+        if group in result:
+            continue
+        i=r["index"];cat=int(data["categories"][i])
+        past={v["capture_us"]:[Point(v["capture_us"],v["source_available_us"],tuple(v["xy_m"]),cat,v["frame"])]
+              for v in r["history"]}
+        anchor=r["capture_us"]
+        outputs=[]
+        for signature in (11.,-359.):
+            combined=dict(past)
+            for j in range(1,51):
+                ts=anchor+100000*j
+                combined[ts]=[Point(ts,ts,(signature*j,-signature*j),cat,"future_negative_control")]
+            (x,_),_=history(combined,anchor,r["cutoff_source_replay_us"],r["pose"],scaler)
+            if input_digest(x)!=r["input_sha256"]:
+                raise ValueError("更换未来后真实历史输入指纹变化")
+            outputs.append(model(**{k:torch.as_tensor(a[None],device="cuda:0") for k,a in x.items()}))
+        if not all(torch.equal(outputs[0][k],outputs[1][k]) for k in ("pred","mode_logits","prediction_valid")):
+            raise ValueError("真实冻结 GRU 在只改变未来负控时预测变化")
+        result[group]=dict(input_index=i,key=r["key"],input_sha256=r["input_sha256"],
+                           trajectories_and_logits_bitwise_identical=True,controlled_cuda_forwards=2)
+    return result
 
 
 def predict(root,data,meta,out):
@@ -56,8 +84,10 @@ def predict(root,data,meta,out):
                 raise ValueError("真实预测出现非有限坐标或模式值")
             p=out/f"种子{seed}_双臂全部六模式预测.npz"
             np.savez_compressed(p,predictions_world_xy_m=xy,logits=logits)
+            elapsed=perf_counter()-start
+            isolation=future_replacement(model,meta,data,json.loads((root/N07/"normalization.json").read_bytes()))
             results[str(seed)]=dict(weight_sha256=digest,path=p.name,prediction_sha256=file_sha(p),
-                inputs=len(meta),batches=batches,elapsed_s=perf_counter()-start)
+                inputs=len(meta),batches=batches,elapsed_s=elapsed,future_replacement=isolation)
     return results
 
 
