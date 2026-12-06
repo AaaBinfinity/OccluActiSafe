@@ -862,6 +862,16 @@
       "physical_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_selector_review_3ed9cb43485eedcac52eacf576f3698e",
       "evidence_file": "固定选模与方向诊断交付索引.json",
       "evidence_sha256": "29ec0823b96cbf7752d1bd8d5dab61a98d91a8071e24276d92537f477f629da3"
+    },
+    {
+      "node": "N22",
+      "purpose": "RC-STGT冻结三种子在SPD单侧源的开发与原验证目标复测，含全部预测与未覆盖分母",
+      "directory": "节点资料/N22_预测模型统一比较/01_最终结果/last_n22_spd_rc_c651d8a92bd843f2b05fd0727eaaf34b",
+      "legacy_directory": "last_n22_spd_rc_c651d8a92bd843f2b05fd0727eaaf34b",
+      "original_artifact_path": "节点资料/N22_预测模型统一比较/02_运行产物/n22_spd_rc_c651d8a92bd843f2b05fd0727eaaf34b",
+      "physical_artifact_path": "节点资料/N22_预测模型统一比较/02_运行产物/n22_spd_rc_c651d8a92bd843f2b05fd0727eaaf34b",
+      "evidence_file": "逐文件哈希.json",
+      "evidence_sha256": "8bf521b02d3871e1120d995e6361f4d7eb7fb7100b0bcf5dea37c2273a9c7689"
     }
   ],
   "retired_entries": [
