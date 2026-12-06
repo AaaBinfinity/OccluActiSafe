@@ -116,6 +116,32 @@ def score(out,rows,forward):
     return results
 
 
+def trajectory_case(case, meta, predictions, logits, purpose):
+    """用原模型的六个模式和概率绘制同一物理样本。单面板为帧标识预留第二行。"""
+    arms=[(name,case[name+"_history"]) for name in ("rgb","reference") if case[name+"_history"] is not None]
+    width=8.2 if len(arms)==1 else 10
+    fig,axes=plt.subplots(1,len(arms),figsize=(width,4.8 if len(arms)==1 else 4.5),squeeze=False,layout="constrained")
+    for ax,(arm,idx) in zip(axes[0],arms):
+        history=np.asarray([p["xy_m"] for p in meta[idx]["history"]],dtype=float)
+        center=history[-1]
+        ax.plot(*(history-center).T,c="black",label="感知历史" if arm=="rgb" else "标注历史",lw=2)
+        ax.plot(*(np.asarray(case["future"])-center).T,c="black",ls="--",label="离线真实未来",lw=2)
+        weights=np.exp(logits[idx]-np.max(logits[idx]))
+        weights/=sum(weights)
+        for no,(points,w) in enumerate(zip(predictions[idx]-center,weights)):
+            ax.plot(*points.T,label=f"模式{no+1} {100*w:.0f}%")
+        ax.set(aspect="equal",xlabel="世界 X 相对历史末点（米）",ylabel="世界 Y 相对历史末点（米）")
+        ax.legend(fontsize=7,ncol=2)
+    names={"common":"共同可评","reference_only":"仅标注臂可评","rgb_only":"仅感知臂可评"}
+    site="开发" if case["role"]=="known_site_development" else "原验证"
+    if len(arms)==1:
+        title=f"{site} · {names[purpose]} · 目标 {case['gt_track_id']} · 种子 17\n{case['key']}"
+    else:
+        title=f"{site} · {names[purpose]} · {case['key']} · 目标 {case['gt_track_id']} · 种子17"
+    fig.suptitle(title)
+    return fig,site+"实际轨迹_"+names[purpose]
+
+
 def plots(out,rows,meta,result):
     plt.rcParams.update({"font.sans-serif":["Microsoft YaHei","SimHei","DejaVu Sans"],"axes.unicode_minus":False,
                          "svg.fonttype":"none","path.simplify":False})
@@ -145,26 +171,9 @@ def plots(out,rows,meta,result):
             if case is None or case["token"] in used:
                 continue
             used.add(case["token"]); seed="17"
-            arm_ref=[(n,case[n+"_history"]) for n in ("rgb","reference") if case[n+"_history"] is not None]
-            fig,axes=plt.subplots(1,len(arm_ref),figsize=(5*len(arm_ref),4.5),squeeze=False,layout="constrained")
             with np.load(out/result["forward"][seed]["path"]) as d:
-                preds,log=d["predictions_world_xy_m"],d["logits"]
-                for ax,(arm,idx) in zip(axes[0],arm_ref):
-                    labs="感知历史" if arm=="rgb" else "标注历史"
-                    center=np.array(meta[idx]["history"][-1]["xy_m"])
-                    hist=np.array([v["xy_m"] for v in meta[idx]["history"]])-center
-                    gt=np.array(case["future"])-center
-                    ax.plot(*hist.T,c="black",label=labs,lw=2)
-                    ax.plot(*gt.T,c="black",linestyle="--",label="离线真实未来",lw=2)
-                    weights=np.exp(log[idx]-np.max(log[idx]));weights/=sum(weights)
-                    for no,(points,w) in enumerate(zip(preds[idx]-center,weights)):
-                        ax.plot(*points.T,label=f"模式{no+1} {100*w:.0f}%")
-                    ax.set(aspect="equal",xlabel="世界 X 相对历史末点（米）",ylabel="世界 Y 相对历史末点（米）")
-                    ax.legend(fontsize=7,ncol=2)
-            names={"common":"共同可评","reference_only":"仅标注臂可评","rgb_only":"仅感知臂可评"}
-            site="开发" if k=="known_site_development" else "原验证"
-            fig.suptitle(f"{site} · {names[purpose]} · {case['key']} · 目标 {case['gt_track_id']} · 种子17")
-            save(fig,site+"实际轨迹_"+names[purpose],["预测输入目录/逐个预测输入及真实来源.jsonl",
+                fig,name=trajectory_case(case,meta,d["predictions_world_xy_m"],d["logits"],purpose)
+            save(fig,name,["预测输入目录/逐个预测输入及真实来源.jsonl",
                 "预测输入目录/全锚点目标配对与离线未来.jsonl",result["forward"][seed]["path"]])
     dump(out/"图表来源与哈希.json",{"outputs":assets,"input_sha256":result["inputs_sha256"],
         "summary_sha256":file_sha(out/"SPD实际预测汇总.json")})
