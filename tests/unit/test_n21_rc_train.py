@@ -55,6 +55,21 @@ def contract():
 
 
 class RCTrainingTests(unittest.TestCase):
+    def test_comparison_changes_only_schedule_and_requested_decoder(self):
+        base = tr.read_config()
+        for arm, decoder in (("constant_lr", "direct"), ("incremental", "incremental"),
+                             ("velocity_residual", "velocity_residual")):
+            candidate = tr.comparison_config(base, arm)
+            self.assertEqual({k: candidate[k] for k in base}, base)
+            self.assertEqual((candidate["decoder"], candidate["future_dt_s"]), (decoder, .1))
+            for step in (1, 413, 1239, 1240):
+                self.assertEqual(tr.learning_rate(candidate, step, 413), .0003)
+            with self.assertRaises(ValueError):
+                tr.learning_rate(candidate, 1241, 413)
+        self.assertNotIn("decoder", base)
+        with self.assertRaisesRegex(ValueError, "冻结"):
+            tr.comparison_config({**base, "learning_rate": .01}, "constant_lr")
+
     def test_schedule_matches_technical_protocol_and_three_epoch_cap(self):
         options = tr.read_config()
         self.assertEqual((options["epochs"], options["batch_size"], options["hidden_dim"], options["attention_heads"]), (3, 64, 128, 8))

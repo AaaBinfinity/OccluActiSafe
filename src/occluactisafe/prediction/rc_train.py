@@ -28,6 +28,17 @@ CONFIG = PROJECT_ROOT / "configs/experiments/tfd_rc_stgt.yaml"
 MODEL_FIELDS = ("historical_steps", "future_steps", "num_modes", "hidden_dim", "map_features", "dropout",
                 "attention_heads", "ffn_dim", "temporal_layers", "spatial_layers", "neighbor_radius_m")
 SCHEDULE_FIELDS = ("learning_rate", "warmup_epochs", "warmup_start_ratio", "cosine_min_lr", "schedule_epochs")
+COMPARISON_DECODERS = {"constant_lr": "direct", "incremental": "incremental", "velocity_residual": "velocity_residual"}
+
+
+def comparison_config(base, arm):
+    """在已冻结的 N21 配方上构造三项开发对照；原任务和检查点保留原日程。"""
+    if arm not in COMPARISON_DECODERS:
+        raise ValueError("未知的开发对照")
+    if base != read_config(CONFIG):
+        raise ValueError("开发对照须继承冻结 N21 原配方")
+    return {**base, "comparison_arm": arm, "schedule_kind": "constant", "decoder": COMPARISON_DECODERS[arm],
+            "future_dt_s": 0.1}
 
 
 def read_config(path=CONFIG):
@@ -47,6 +58,10 @@ def read_config(path=CONFIG):
 
 def learning_rate(cfg, step, batches):
     """step 是即将完成的更新号，从 1 开始。恢复时直接由原始累计更新号重建。"""
+    if cfg.get("schedule_kind") == "constant":
+        if batches < 1 or not 1 <= step <= cfg["epochs"] * batches + 1:
+            raise ValueError("固定学习率日程的更新号越界")
+        return cfg["learning_rate"]
     warm = cfg["warmup_epochs"] * batches
     total = cfg["schedule_epochs"] * batches
     if not 1 <= step <= total or not 1 <= warm < total:
@@ -286,7 +301,9 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
     if not root.is_absolute():
         raise ValueError("数据集根须为绝对路径")
     cache=root/cfg["cache"]
-    directory=root/cfg["output"]/f"n21_rc_stgt_{action}_{uuid4().hex}"
+    label = cfg.get("comparison_arm")
+    prefix = f"n21_rc_comparison_{label}" if label else "n21_rc_stgt"
+    directory=root/cfg["output"]/f"{prefix}_{action}_{uuid4().hex}"
     directory.mkdir(parents=True,exist_ok=False)
     print(f"N21 {action} {directory}",flush=True)
     status={"status":"running","run_id":directory.name,"action":action,
@@ -315,6 +332,8 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
         write_json(directory/"environment.json",env)
         budget=load_smoke_config(BUDGET)["training_budget"]
         model_args={k:cfg[k] for k in MODEL_FIELDS}
+        if label:
+            model_args.update(decoder=cfg["decoder"], future_dt_s=cfg["future_dt_s"])
         model_factory=lambda:rc_stgt.RCSTGT(**model_args)
         paths={Path(m.__file__).resolve() for m in (
             rc_data,rc_lane_relations,hivt_data,rc_stgt,hivt_train,losses,trainer,telemetry,training_plots,
@@ -322,7 +341,12 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
         paths.update((Path(__file__).resolve(),CONFIG,BUDGET))
         paths.update(p for name in ("source_fusion","temporal","spatial","map_encoder") if (p:=Path(__file__).with_name(name+".py")).is_file())
         recipe_keys=("batch_size","microbatch_size","epochs","weight_decay","gradient_clip",*MODEL_FIELDS,*SCHEDULE_FIELDS)
-        contract={"data":ident,"budget":budget,"recipe":{k:cfg[k] for k in recipe_keys},
+        recipe = {k:cfg[k] for k in recipe_keys}
+        if label:
+            for key in SCHEDULE_FIELDS[1:]:
+                del recipe[key]
+            recipe.update({k:cfg[k] for k in ("comparison_arm","schedule_kind","decoder","future_dt_s")})
+        contract={"data":ident,"budget":budget,"recipe":recipe,
                   "source_files":{p.relative_to(PROJECT_ROOT).as_posix():sha256(p) for p in sorted(paths)},
                   "environment":{k:env[k] for k in ("torch","cuda_build","cudnn","name","capability")},
                   "label":"TFD offline annotation histories; available vehicle and roadside measurements with source masks",
@@ -366,5 +390,9 @@ def main(argv=None):
     parser.add_argument("--seed",type=int,choices=(17,29,43))
     parser.add_argument("--resume",type=Path)
     parser.add_argument("--pause-after-step",type=int)
+    parser.add_argument("--comparison-arm",choices=tuple(COMPARISON_DECODERS),help="选择独立的三种子开发对照")
     args=parser.parse_args(argv)
-    return run(read_config(args.config),action=args.action,seed=args.seed,resume=args.resume,pause_after_step=args.pause_after_step)
+    cfg = read_config(args.config)
+    if args.comparison_arm:
+        cfg = comparison_config(cfg, args.comparison_arm)
+    return run(cfg,action=args.action,seed=args.seed,resume=args.resume,pause_after_step=args.pause_after_step)
