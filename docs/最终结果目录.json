@@ -852,6 +852,16 @@
       "physical_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_endpoint_trial_cf43744f037e4fdaa9bb761ee8f3f571",
       "evidence_file": "终点监督训练与独立比较证据索引.json",
       "evidence_sha256": "ba2306debc7dd09c587a0e1f82ae73443ff04f4e26d6c7020710af6f9d41374f"
+    },
+    {
+      "node": "N21",
+      "purpose": "TFD既有预测的单轨迹选择、方向分布与全仓回归",
+      "directory": "节点资料/N21_可靠性时空图预测/01_最终结果/last_n21_selector_review_3ed9cb43485eedcac52eacf576f3698e",
+      "legacy_directory": "last_n21_selector_review_3ed9cb43485eedcac52eacf576f3698e",
+      "original_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_selector_review_3ed9cb43485eedcac52eacf576f3698e",
+      "physical_artifact_path": "节点资料/N21_可靠性时空图预测/03_验收证据/n21_selector_review_3ed9cb43485eedcac52eacf576f3698e",
+      "evidence_file": "固定选模与方向诊断交付索引.json",
+      "evidence_sha256": "29ec0823b96cbf7752d1bd8d5dab61a98d91a8071e24276d92537f477f629da3"
     }
   ],
   "retired_entries": [
