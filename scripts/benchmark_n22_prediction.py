@@ -70,6 +70,15 @@ def gru_inputs(data, device):
     return {k: torch.as_tensor(data[k], device=device, dtype=dtypes.get(k, torch.float32)) for k in INPUTS}
 
 
+def rc_invoker(model, history, device):
+    """RC 系列的共同计时边界，包含输入传输和输出还原到 N04 米制坐标。"""
+    def invoke():
+        out = model(device_inputs(history, device))
+        xy = out["pred"][:, 0].cpu().numpy().astype(np.float64) + history["target_origin"][:, None, None]
+        return xy, out["weights"][:, 0].cpu().numpy(), out["prediction_valid"][:, 0].cpu().numpy()
+    return invoke
+
+
 def model_call(arm, seed_dir, raw, device, expected_weight):
     if arm == "cv":
         history, times, mask, future = raw["cv"]
@@ -95,10 +104,7 @@ def model_call(arm, seed_dir, raw, device, expected_weight):
             return xy, out.weights.cpu().numpy(), out.valid.cpu().numpy()
     else:
         model = make_variant(arm, **{k: contract["recipe"][k] for k in MODEL_FIELDS})
-        def invoke():
-            out = model(device_inputs(raw["rc"], device))
-            xy = out["pred"][:, 0].cpu().numpy().astype(np.float64) + raw["rc"]["target_origin"][:, None, None]
-            return xy, out["weights"][:, 0].cpu().numpy(), out["prediction_valid"][:, 0].cpu().numpy()
+        invoke = rc_invoker(model, raw["rc"], device)
     model.load_state_dict(payload["model"])
     model.to(device).eval()
     return model, invoke, str(device)
@@ -106,7 +112,7 @@ def model_call(arm, seed_dir, raw, device, expected_weight):
 
 @torch.inference_mode()
 def replay_formal_batch(arm, model, raw, device, expected_xy, expected_weights):
-    """单条预测超差时单列重放原64条的第一批，保持原始单条判定和计时。"""
+    """独立重放原验证的前64条，核对首目标；不计入单条判定、时延和显存。"""
     bank = raw["model_val"]
     if arm == "gru":
         path = raw["n07_cache"]
@@ -175,12 +181,13 @@ def expected_prediction(arm, folder, source_hashes, key):
     return np.array([[points[t] for t in range(1, 51)]]), np.ones(1)
 
 
-def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device):
+def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device, *, model_loader=None, replay_always=False):
     gc.collect()
     torch.cuda.empty_cache()
     reference, expected_weights = expected_prediction(arm, seed_dir, hashes, key)
     weight_sha = hashes.get("best.pt")
-    model, invoke, label = model_call(arm, seed_dir, raw, device, weight_sha)
+    loader = model_call if model_loader is None else model_loader
+    model, invoke, label = loader(arm, seed_dir, raw, device, weight_sha)
     gpu = model is not None
     with torch.inference_mode():
         ms, (xy, weights, valid) = timed(invoke, gpu)
@@ -196,7 +203,7 @@ def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device):
     same_top_mode = int(expected_weights.argmax()) == int(weights[0].argmax())
     valid_replay = delta <= 1e-4 and weight_delta <= 1e-5 and same_top_mode
     original_batch = None
-    if gpu and not valid_replay:
+    if gpu and (replay_always or not valid_replay):
         original_batch = replay_formal_batch(arm, model, raw, device, reference, expected_weights)
     return {"arm": arm, "seed": seed, "device": label, "K": modes, "parameters": params,
             "status": "verified" if valid_replay else "prediction_mismatch", "original_batch_replay": original_batch,
