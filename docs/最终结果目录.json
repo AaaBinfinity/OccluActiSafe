@@ -792,6 +792,16 @@
       "directory": "节点资料/N18_相机标定与视频融合/01_最终结果/last_n18_spd_appearance_retrieval_fb3f64607bc648fabc2d9d6f0c9aef4d",
       "evidence_file": "外观检索产物清单.json",
       "evidence_sha256": "512cc6e32c36bca8f31ea4023178a1eec9deca3425f8689a95b1a78b5ad3e6da"
+    },
+    {
+      "node": "N20",
+      "purpose": "官方HiVT真实TFD三种子公平比较、权重与预测、暂停恢复、官方样例和整套复核；仅供离线轨迹预测研究",
+      "original_artifact_path": "节点资料/N20_官方HiVT基线/03_验收证据/n20_hivt_delivery_20261206",
+      "physical_artifact_path": "节点资料/N20_官方HiVT基线/03_验收证据/n20_hivt_delivery_20261206",
+      "legacy_directory": "last_n20_hivt_delivery_20261206",
+      "directory": "节点资料/N20_官方HiVT基线/01_最终结果/last_n20_hivt_delivery_20261206",
+      "evidence_file": "三种子结果与证据索引.json",
+      "evidence_sha256": "ff39f75d83c8d4e4ea8b9a3eb6ece6ef3f4424ee56338c2e98efe87c4b690bc1"
     }
   ],
   "retired_entries": [
