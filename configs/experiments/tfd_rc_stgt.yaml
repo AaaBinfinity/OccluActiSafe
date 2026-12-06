@@ -1,6 +1,7 @@
 action: check
 dataset_root: H:/OccluActiSafeDataset
 cache: artifacts/节点资料/N21_可靠性时空图预测/02_运行产物/n21_tfd_input_20261206_v1
+cache_sha256: 8b199534fd808a6435cfe6752de4f2242d920e3c2f0b66f5ffe7c41a6257eafe
 output: artifacts/节点资料/N21_可靠性时空图预测/02_运行产物
 seeds: [17, 29, 43]
 epochs: 3
