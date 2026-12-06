@@ -812,6 +812,26 @@
       "directory": "节点资料/N21_可靠性时空图预测/01_最终结果/last_n21_rc_delivery_20261206",
       "evidence_file": "三种子轨迹预测与证据索引.json",
       "evidence_sha256": "5ce66b406e021f756e774ad2dbcc2f5aaac1ab6b5c416d162bcc7d877685055a"
+    },
+    {
+      "node": "N22",
+      "purpose": "同一模型验证集的四类基线及六个单因素消融；仅离线预测；分域实证，不代表完整 N22 或闭环准入",
+      "original_artifact_path": "节点资料/N22_预测模型统一比较/03_验收证据/n22_tfd_delivery_20261206",
+      "physical_artifact_path": "节点资料/N22_预测模型统一比较/03_验收证据/n22_tfd_delivery_20261206",
+      "legacy_directory": "last_n22_tfd_delivery_20261206",
+      "directory": "节点资料/N22_预测模型统一比较/01_最终结果/last_n22_tfd_delivery_20261206",
+      "evidence_file": "同目标预测矩阵与速度实测完整索引.json",
+      "evidence_sha256": "e9cf9d54510db2d3ee00b0dbb563ce6a4d846410c713e887613dacee6cd9807f"
+    },
+    {
+      "node": "N22",
+      "purpose": "已知路口开发集和原模型验证集的双臂、三 seed GRU 离线实测；分域实证，不代表完整 N22 或闭环准入",
+      "original_artifact_path": "节点资料/N22_预测模型统一比较/03_验收证据/n22_spd_delivery_20261206",
+      "physical_artifact_path": "节点资料/N22_预测模型统一比较/03_验收证据/n22_spd_delivery_20261206",
+      "legacy_directory": "last_n22_spd_delivery_20261206",
+      "directory": "节点资料/N22_预测模型统一比较/01_最终结果/last_n22_spd_delivery_20261206",
+      "evidence_file": "实际图像与标注历史配对评测索引.json",
+      "evidence_sha256": "ac6a82ad2f4773732970e7994332895e439e453ef8e6bed1bd97d5c53d83c37b"
     }
   ],
   "retired_entries": [
