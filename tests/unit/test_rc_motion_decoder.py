@@ -2,8 +2,8 @@ import unittest
 
 import torch
 
-from occluactisafe.evaluation.rc_mechanisms import constant_velocity_batch
-from occluactisafe.prediction.rc_stgt import RCSTGT
+from occluactisafe.evaluation.rc_mechanisms import check_mechanisms, constant_velocity_batch
+from occluactisafe.prediction.rc_stgt import RCSTGT, scene_loss
 
 
 class MotionDecoderTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class MotionDecoderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.threads = torch.get_num_threads()
-        torch.set_num_threads(2)
+        torch.set_num_threads(1)
 
     @classmethod
     def tearDownClass(cls):
@@ -25,6 +25,45 @@ class MotionDecoderTests(unittest.TestCase):
 
     def model(self, **kwargs):
         return RCSTGT(**self.shape, **kwargs).eval()
+
+    def test_each_candidate_passes_original_rc_mechanisms(self):
+        for decoder in ("incremental", "velocity_residual"):
+            with self.subTest(decoder=decoder), torch.random.fork_rng(devices=[]):
+                torch.manual_seed(17)
+                model = RCSTGT(historical_steps=20, future_steps=40, dropout=0., decoder=decoder)
+                checks = check_mechanisms(model)
+                self.assertEqual(checks["shapes"]["pred"], [2, 3, 6, 40, 2])
+                self.assertEqual(checks["loss"]["valid_targets"], 3)
+                self.assertEqual(checks["loss"]["winner"], 2)
+
+    def test_masked_horizon_only_backpropagates_to_preceding_increments(self):
+        for decoder in ("incremental", "velocity_residual"):
+            with self.subTest(decoder=decoder):
+                model = self.model(decoder=decoder)
+                captured = []
+                def capture_head(module, args, output):
+                    output.retain_grad()
+                    captured.append(output)
+                hook = model.displacement.register_forward_hook(capture_head)
+                try:
+                    output = model(self.batch)
+                finally:
+                    hook.remove()
+                # 仅中间时刻有监督。所有候选在两个坐标上均低于真值，以免梯度方向抵消。
+                truth = torch.full((1, 3, 2), float("nan"))
+                truth[:, 1] = output["pred"][:, 0, :, 1].detach().amax(dim=1) + 10.
+                mask = torch.tensor([[False, True, False]])
+                loss, info = scene_loss(output, truth, mask)
+                loss.backward()
+                gradient = captured[0].grad.reshape_as(output["pred"])
+                self.assertTrue(torch.isfinite(gradient).all())
+                winner = info["winner"][0]
+                selected_grad = gradient[0, 0, winner]
+                self.assertTrue((selected_grad[0] < 0.).all())
+                torch.testing.assert_close(selected_grad[0], selected_grad[1], rtol=0, atol=0)
+                self.assertFalse(gradient[..., 2, :].any())
+                self.assertFalse(gradient[:, 1:].any())
+                self.assertFalse(gradient[0, 0, 1 - winner].any())
 
     @torch.no_grad()
     def test_default_reproduces_original_head_and_accepts_legacy_state(self):
