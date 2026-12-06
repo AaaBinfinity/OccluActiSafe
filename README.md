@@ -2,7 +2,7 @@
 
 # OccluActiSafe
 
-N20 官方 HiVT 和 N21 自研 RC-STGT 已在本机完成 TFD 三种子训练。在相同 11,808 个五秒验证目标上，六模式平均 minADE 分别为 HiVT 7.562 m、RC-STGT 2.030 m、已有 GRU 1.551 m。三者的输入与学习率日程有差异，闭环选型仍需验证。[训练实测与分层](docs/N21真实多源轨迹输入与独立核验.md)
+N20 官方 HiVT 与 N21 自研 RC-STGT 已在本机完成 TFD 三种子验证。在相同 11,808 个目标上，GRU、初版 RC-STGT、加入速度残差与终点监督的 RC-STGT 五秒 minADE 分别为 1.551、2.030、1.231 m。终点监督版的六候选五秒漏预测率仍为 50.78%，只取最高概率轨迹时为 83.09%，尚无主动避撞成效结论。[同预算结果、权重加载与限制](docs/N21RCSTGT训练与恢复协议.md)
 
 **Occlusion-Aware Active Safety for Cooperative Driving**
 
