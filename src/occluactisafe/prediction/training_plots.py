@@ -35,6 +35,8 @@ def render_training_plots(directory, *, output_dir=None):
         fig,axes=plt.subplots(2,1,figsize=(10,7),layout='constrained',sharex=True)
         for key,label in (('loss','total'),('regression_loss','SmoothL1'),('classification_loss','mode CE')):
             axes[0].plot(x,[float(r[key]) for r in steps],label=label,linewidth=.8)
+        if 'endpoint_loss' in steps[0]:
+            axes[0].plot(x,[float(r['endpoint_loss']) for r in steps],label='endpoint SmoothL1 (unweighted)',linewidth=.8)
         axes[0].set(ylabel='Batch objective value');axes[0].legend()
         axes[1].plot(x,[float(r['train_minADE_m']) for r in steps],color='#287b51',linewidth=.8)
         axes[1].set(ylabel='Training batch minADE (m)',xlabel='Completed optimizer update (global_step)')

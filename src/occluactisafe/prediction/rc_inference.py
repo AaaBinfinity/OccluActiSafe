@@ -29,6 +29,9 @@ def load_rc_for_inference(checkpoint, manifest, *, seed):
             raise ValueError("开发对照组与解码方式不符")
         if recipe["future_dt_s"] != .1 or recipe["schedule_kind"] != "constant":
             raise ValueError("开发对照的 TFD 时间步长或学习率日程不符合冻结配方")
+        if arm == "endpoint_supervision" and (recipe.get("endpoint_loss_weight") != .25 or
+                                              config.get("endpoint_loss_weight") != .25):
+            raise ValueError("终点监督权重与冻结配方不符")
         options.update(decoder=recipe["decoder"], future_dt_s=recipe["future_dt_s"])
     model = RCSTGT(**options)
     model.load_state_dict(payload["model"], strict=True)

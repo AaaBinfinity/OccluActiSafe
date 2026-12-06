@@ -95,7 +95,7 @@ class RCSTGT(nn.Module):
         return out
 
 
-def scene_loss(output, truth, future_mask, target_mask=None):
+def scene_loss(output, truth, future_mask, target_mask=None, *, endpoint_weight=0.0):
     """只给第一个目标标注时使用同一既有 N07 损失，不把邻车当作负例。"""
     pred=output["pred"]
     truth=torch.as_tensor(truth,device=pred.device,dtype=pred.dtype)
@@ -106,9 +106,9 @@ def scene_loss(output, truth, future_mask, target_mask=None):
             target_mask=torch.as_tensor(target_mask,device=pred.device)
             if target_mask.ndim==2:
                 target_mask=target_mask[:,0]
-        return multimodal_loss(single,truth,mask,target_mask)
+        return multimodal_loss(single,truth,mask,target_mask,endpoint_weight=endpoint_weight)
     if truth.ndim!=4 or truth.shape[:2]!=pred.shape[:2]:
         raise ValueError("场景监督必须对应场景第0目标或全部目标")
     flat={k:output[k].flatten(0,1) for k in ("pred","mode_logits","prediction_valid")}
     target=None if target_mask is None else torch.as_tensor(target_mask,device=pred.device).flatten()
-    return multimodal_loss(flat,truth.flatten(0,1),mask.flatten(0,1),target)
+    return multimodal_loss(flat,truth.flatten(0,1),mask.flatten(0,1),target,endpoint_weight=endpoint_weight)

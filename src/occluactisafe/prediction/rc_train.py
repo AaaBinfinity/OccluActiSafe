@@ -28,7 +28,8 @@ CONFIG = PROJECT_ROOT / "configs/experiments/tfd_rc_stgt.yaml"
 MODEL_FIELDS = ("historical_steps", "future_steps", "num_modes", "hidden_dim", "map_features", "dropout",
                 "attention_heads", "ffn_dim", "temporal_layers", "spatial_layers", "neighbor_radius_m")
 SCHEDULE_FIELDS = ("learning_rate", "warmup_epochs", "warmup_start_ratio", "cosine_min_lr", "schedule_epochs")
-COMPARISON_DECODERS = {"constant_lr": "direct", "incremental": "incremental", "velocity_residual": "velocity_residual"}
+COMPARISON_DECODERS = {"constant_lr": "direct", "incremental": "incremental", "velocity_residual": "velocity_residual",
+                       "endpoint_supervision": "velocity_residual"}
 
 
 def comparison_config(base, arm):
@@ -37,8 +38,11 @@ def comparison_config(base, arm):
         raise ValueError("未知的开发对照")
     if base != read_config(CONFIG):
         raise ValueError("开发对照须继承冻结 N21 原配方")
-    return {**base, "comparison_arm": arm, "schedule_kind": "constant", "decoder": COMPARISON_DECODERS[arm],
-            "future_dt_s": 0.1}
+    config = {**base, "comparison_arm": arm, "schedule_kind": "constant", "decoder": COMPARISON_DECODERS[arm],
+              "future_dt_s": 0.1}
+    if arm == "endpoint_supervision":
+        config["endpoint_loss_weight"] = .25
+    return config
 
 
 def read_config(path=CONFIG):
@@ -99,6 +103,8 @@ def optimize_batch(model, loss_fn, optimizer, bank, ids, cfg, device):
     """完整监督目标等权；尾批使用其真实分母，微批只改变一次联立更新的显存开销。"""
     optimizer.zero_grad(set_to_none=True)
     totals = dict(loss=0., regression_loss=0., classification_loss=0., train_minADE_m=0.)
+    if "endpoint_loss_weight" in cfg:
+        totals["endpoint_loss"] = 0.
     for offset in range(0, len(ids), cfg["microbatch_size"]):
         indices = ids[offset:offset + cfg["microbatch_size"]]
         batch = bank.inputs(indices)
@@ -107,7 +113,8 @@ def optimize_batch(model, loss_fn, optimizer, bank, ids, cfg, device):
         if not mask.all() or not bool(output["prediction_valid"][:, 0].all()):
             raise ValueError("正式冻结目标缺少合法历史或完整50步监督，跳过本次更新")
         relative = torch.as_tensor(truth - batch["target_origin"][:, None], dtype=output["pred"].dtype, device=device)
-        loss, terms = loss_fn(output, relative, torch.as_tensor(mask, dtype=torch.bool, device=device))
+        loss_options = {"endpoint_weight": cfg["endpoint_loss_weight"]} if "endpoint_loss_weight" in cfg else {}
+        loss, terms = loss_fn(output, relative, torch.as_tensor(mask, dtype=torch.bool, device=device), **loss_options)
         if loss is None or terms["valid_targets"] != len(indices) or not bool(torch.isfinite(loss)):
             raise ValueError("有效监督目标或训练损失不符合冻结协议")
         weight = len(indices) / len(ids)
@@ -115,6 +122,8 @@ def optimize_batch(model, loss_fn, optimizer, bank, ids, cfg, device):
         for field, value in (("loss", float(loss.detach())), ("regression_loss", terms["reg"]),
                              ("classification_loss", terms["mode"]), ("train_minADE_m", terms["train_minADE"])):
             totals[field] += weight * value
+        if "endpoint_loss_weight" in cfg:
+            totals["endpoint_loss"] += weight * terms["endpoint_loss"]
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["gradient_clip"], error_if_nonfinite=True)
     optimizer.step()
     return {**totals, "gradient_norm_before_clip": float(norm)}
@@ -185,7 +194,8 @@ def train_seed(cfg, train, val, model_factory, loss_fn, dest, device, contract, 
         save_checkpoint(dest / name, model, optimizer, contract, progress)
 
     log = StepLog(dest / "step_metrics.csv", source=Path(resume).parent/"step_metrics.csv" if resume else None,
-                  steps=progress["steps"], prefix_sha256=progress["step_log_prefix_sha256"])
+                  steps=progress["steps"], prefix_sha256=progress["step_log_prefix_sha256"],
+                  extra_metrics=("endpoint_loss",) if "endpoint_loss_weight" in cfg else ())
     active = 0
     attempted_ids = []
     boundary = True
@@ -346,6 +356,8 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
             for key in SCHEDULE_FIELDS[1:]:
                 del recipe[key]
             recipe.update({k:cfg[k] for k in ("comparison_arm","schedule_kind","decoder","future_dt_s")})
+            if "endpoint_loss_weight" in cfg:
+                recipe["endpoint_loss_weight"] = cfg["endpoint_loss_weight"]
         contract={"data":ident,"budget":budget,"recipe":recipe,
                   "source_files":{p.relative_to(PROJECT_ROOT).as_posix():sha256(p) for p in sorted(paths)},
                   "environment":{k:env[k] for k in ("torch","cuda_build","cudnn","name","capability")},
