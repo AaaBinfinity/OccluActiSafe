@@ -60,18 +60,27 @@ def verify(cache, run, out):
     with np.load(released,allow_pickle=False) as previous:
         gpu_pred=previous["predictions"][indices]
         gpu_logits=previous["logits"][indices]
-    np.testing.assert_allclose(projected,gpu_pred,rtol=1e-5,atol=1e-4)
-    np.testing.assert_allclose(arrays["full_mode_logits"][:,0],gpu_logits,rtol=1e-5,atol=1e-4)
+    cross_device={}
+    for name,actual,expected in (("xy_m",projected,gpu_pred),("logits",arrays["full_mode_logits"][:,0],gpu_logits)):
+        failed=~np.isclose(actual,expected,rtol=1e-5,atol=1e-4)
+        cross_device[name]=dict(status="failed" if failed.any() else "passed",
+            mismatched=int(failed.sum()),denominator=failed.size,max_abs=float(np.abs(actual-expected).max()),
+            atol=.0001,rtol=.00001)
+    cross_ok=all(row["status"]=="passed" for row in cross_device.values())
     store=out/"七种同权重前向原值.npz"
-    np.savez_compressed(store,**arrays,indices=indices,target_origins=features["target_origin"])
+    np.savez_compressed(store,**arrays,indices=indices,target_origins=features["target_origin"],
+                        saved_gpu_predictions=gpu_pred,saved_gpu_logits=gpu_logits)
     dest=out/"消融真实输入同权重复核.json"
-    write_json(dest,dict(status="completed",device="cpu",trained_here=False,optimizer_updates=0,
+    write_json(dest,dict(status="passed" if cross_ok else "failed_cross_device_replay",device="cpu",trained_here=False,optimizer_updates=0,
        scope="真实历史同权重计算路径探针，正式消融指标由独立三种子训练产生",data=CACHE,weight=WEIGHT,
+       condition="同机CPU模型路径严格比对，另核对冻结CUDA输出，分别记录两种判据",
+       cross_device=cross_device,
        raw_sha256=sha256(store),native_n21_vs_n22_full_bitwise_equal=True,original_export_sha256=sha256(released),
        cpu_vs_saved_n21_gpu_max_xy_m=float(np.abs(projected-gpu_pred).max()),
        cpu_vs_saved_n21_gpu_max_logit=float(np.abs(arrays["full_mode_logits"][:,0]-gpu_logits).max()),
        inputs=[dict(index=i,**dataset.keys[i]) for i in indices],arms=values))
     print(dest,sha256(dest),flush=True)
+    return cross_ok
 
 
 if __name__=="__main__":
@@ -80,4 +89,4 @@ if __name__=="__main__":
     p.add_argument("--run",type=Path,default=N21/"n21_rc_stgt_resume_a33ae17396ab4bc589964b06bd378e13/seed_17")
     p.add_argument("--output",type=Path,default=ROOT/"N22_预测模型统一比较/03_验收证据"/("n22_ablation_mechanism_"+uuid4().hex))
     a=p.parse_args()
-    verify(a.cache.resolve(),a.run.resolve(),a.output.resolve())
+    sys.exit(0 if verify(a.cache.resolve(),a.run.resolve(),a.output.resolve()) else 1)
