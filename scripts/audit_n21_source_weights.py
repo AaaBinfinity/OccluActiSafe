@@ -15,8 +15,8 @@ from occluactisafe.common.device import seed_everything
 from occluactisafe.experiments.detector_server import execution_lock
 from occluactisafe.prediction.evaluate import sha256, write_json
 from occluactisafe.prediction.rc_data import RCData
-from occluactisafe.prediction.rc_stgt import RCSTGT
-from occluactisafe.prediction.rc_train import MODEL_FIELDS, device_inputs, read_config
+from occluactisafe.prediction.rc_inference import load_rc_for_inference
+from occluactisafe.prediction.rc_train import device_inputs, read_config
 
 
 def select_cases(known_bits):
@@ -82,13 +82,9 @@ def audit(run, bank, destination):
     selected = {name: row["first"] for name, row in cases.items() if row["first"] is not None}
     if not selected:
         raise ValueError("真实验证集无可展示目标")
-    destination.mkdir(parents=True, exist_ok=False)
     seed_everything(17, torch)
-    model = RCSTGT(**{k: manifest["config"][k] for k in MODEL_FIELDS}).cuda().eval()
-    payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    if payload["contract"] != {**contract, "seed": 17}:
-        raise ValueError("检查点携带的训练契约不匹配")
-    model.load_state_dict(payload["model"])
+    model = load_rc_for_inference(checkpoint, manifest, seed=17).cuda()
+    destination.mkdir(parents=True, exist_ok=False)
     with np.load(predictions) as formal:
         expected_xy, expected_logits = formal["predictions"][list(selected.values())], formal["logits"][list(selected.values())]
     report, plots = [], []
@@ -138,6 +134,8 @@ def audit(run, bank, destination):
                                source_steps=available.sum(0).tolist(), simultaneous_steps=int(available.all(1).sum())))
     write_json(destination / "逐时来源图表来源与哈希.json", {"outputs": plots})
     summary = dict(status="verified", seed=17, run_id=run.name, data_sha256=bank.cache_sha256, targets=len(bank),
+                   comparison_arm=contract["recipe"].get("comparison_arm"),
+                   decoder=model.decoder, future_dt_s=model.future_dt_s,
                    selection_rule="每类在冻结的验证目标顺序中首次出现；只使用第0目标的历史来源可用位",
                    selection=cases, best_sha256=result["best_sha256"], predictions_sha256=result["predictions_sha256"],
                    device=torch.cuda.get_device_name(0), optimizer_updates=0, examples=report,
