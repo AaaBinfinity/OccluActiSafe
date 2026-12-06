@@ -266,7 +266,7 @@ def archive(artifacts_root=ARTIFACTS_ROOT, archive_root=ARCHIVE_ROOT, *, verify_
                      "legacy_repository_path": "docs/过程图/" + canonical,
                      "sha256": sha(source), "bytes": source.stat().st_size}
             if relative.parts[:2] in {('节点资料', 'N18_相机标定与视频融合'), ('节点资料', 'N20_官方HiVT基线'),
-                                      ('节点资料', 'N21_可靠性时空图预测')}:
+                                      ('节点资料', 'N21_可靠性时空图预测'), ('节点资料', 'N22_预测模型统一比较')}:
                 if source.parent not in source_manifests:
                     source_manifests[source.parent] = image_provenance(source.parent, artifacts_root)
                 proof = source_manifests[source.parent].get(source.name)

@@ -21,6 +21,7 @@ NODES = dict(enumerate(('工程安装', '数据契约', '轨迹审计', '窗口�
                         '检测器与ByteTrack统一适配', '检测器比较', '相机标定与视频融合'), 1))
 NODES[20] = '官方HiVT基线'
 NODES[21] = '可靠性时空图预测'
+NODES[22] = '预测模型统一比较'
 
 
 def read(path):
