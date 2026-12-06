@@ -1,0 +1,249 @@
+"""用矩阵中的实际权重测量 batch=1 的预测接口耗时，IDE 默认读取唯一已完成的 TFD 矩阵。"""
+import argparse
+import csv
+import gc
+import json
+import os
+from pathlib import Path
+import sys
+from time import perf_counter_ns
+from uuid import uuid4
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from occluactisafe.common.device import inventory, seed_everything, select_device
+from occluactisafe.experiments.detector_server import execution_lock
+from occluactisafe.experiments.prediction_ablation import ARMS, make_variant
+from occluactisafe.prediction.baselines import cv
+from occluactisafe.prediction.baselines.gru import MultiModalGRU
+from occluactisafe.prediction.baselines.hivt_adapter import HiVTAdapter
+from occluactisafe.prediction.dataset import MaskedScaler, PredictionDataset
+from occluactisafe.prediction.evaluate import sha256, write_json
+from occluactisafe.prediction.hivt_train import MODEL_KEYS
+from occluactisafe.prediction.rc_data import RCData
+from occluactisafe.prediction.rc_train import MODEL_FIELDS, device_inputs, read_config
+from occluactisafe.prediction.train import INPUTS
+
+WARMUP, REPETITIONS = 20, 200
+NODE = Path("artifacts/节点资料/N22_预测模型统一比较")
+
+
+def prepare_inputs(root):
+    cfg = read_config()
+    bank = RCData(root / cfg["cache"], "model_val")
+    if bank.cache_sha256 != cfg["cache_sha256"]:
+        raise ValueError("N21 缓存身份不同")
+    key = bank.keys[0]
+    n04 = root / "artifacts/节点资料/N04_窗口预处理/01_最终结果/last_n04_fd47055e0f80407a87a0e05199e53a8a"
+    dataset = PredictionDataset(n04, "model_val", normalized=False)
+    ids = [i for i, r in enumerate(dataset.index) if (r["source_file"], r["group_id"]) == (key["source_file"], key["group_id"])]
+    if len(ids) != 1:
+        raise ValueError("N04 原始场景映射不唯一")
+    sample = dataset.inputs(ids[0])
+    i = sample["track_ids"].index(key["track_id"])
+    scaler_file = n04 / "scaler.json"
+    norm = MaskedScaler.transform(sample, json.loads(scaler_file.read_bytes()))
+    gru = {k: np.ascontiguousarray(sample[k][i:i+1]) for k in ("feature_mask", "observed_mask", "actual_dt", "categories")}
+    gru.update(features=np.ascontiguousarray(norm[i:i+1]), history_times=sample["history_times"][None],
+               anchor_position=sample["features"][i:i+1, -1, :2])
+    graph = bank.base.inputs([0])
+    rc = bank.inputs([0])
+    history = np.ascontiguousarray(sample["features"][i:i+1, :, :2])
+    if not np.allclose(gru["anchor_position"], graph["target_origin"], rtol=0, atol=1e-8):
+        raise ValueError("TFD 首个目标的 N04/N20 原点不同")
+    raw = {"cv": (history, sample["history_times"], gru["observed_mask"], .1*np.arange(1, 51)),
+           "gru": gru, "hivt": graph, "rc": rc}
+    identity = dict(target=key, raw_history_hash=sample["input_hash"], scaler_sha256=sha256(scaler_file),
+                    cache_sha256=bank.cache_sha256, observed_actors=int(rc["agent_mask"].sum()),
+                    lanes=int(graph["lane_mask"].sum()), history_steps=50, future_steps=50,
+                    relative_step_seconds=.1, padded_actors=int(rc["agent_mask"].shape[1]))
+    return raw, identity
+
+
+def model_call(arm, seed_dir, raw, device, expected_weight):
+    if arm == "cv":
+        history, times, mask, future = raw["cv"]
+        def invoke():
+            out = cv.predict(history, times, mask, future_times=future)
+            return out["positions"], np.ones((1, 1)), out["valid"]
+        return None, invoke, "cpu"
+    best = seed_dir / "best.pt"
+    if sha256(best) != expected_weight:
+        raise ValueError(f"性能实测与评分权重 SHA 不同：{best}")
+    payload = torch.load(best, map_location="cpu", weights_only=True)
+    contract = payload["contract"]
+    if arm == "gru":
+        model = MultiModalGRU(future_steps=50, **contract["model"])
+        def invoke():
+            tensors = {}
+            for k in INPUTS:
+                dtype = (torch.bool if k in ("feature_mask", "observed_mask") else torch.float64 if k == "anchor_position"
+                         else torch.long if k == "categories" else torch.float32)
+                tensors[k] = torch.as_tensor(raw["gru"][k], device=device, dtype=dtype)
+            out = model(**tensors)
+            return tuple(out[k].cpu().numpy() for k in ("pred", "weights", "prediction_valid"))
+    elif arm == "hivt":
+        model = HiVTAdapter(**{k: contract["recipe"][k] for k in MODEL_KEYS})
+        def invoke():
+            out = model(raw["hivt"])
+            xy = out.xy.cpu().numpy().astype(np.float64) + raw["hivt"]["target_origin"][:, None, None]
+            return xy, out.weights.cpu().numpy(), out.valid.cpu().numpy()
+    else:
+        model = make_variant(arm, **{k: contract["recipe"][k] for k in MODEL_FIELDS})
+        def invoke():
+            out = model(device_inputs(raw["rc"], device))
+            xy = out["pred"][:, 0].cpu().numpy().astype(np.float64) + raw["rc"]["target_origin"][:, None, None]
+            return xy, out["weights"][:, 0].cpu().numpy(), out["prediction_valid"][:, 0].cpu().numpy()
+    model.load_state_dict(payload["model"])
+    model.to(device).eval()
+    return model, invoke, str(device)
+
+
+def timed(invoke, cuda, samples=REPETITIONS, warmup=WARMUP):
+    for _ in range(warmup):
+        expected = invoke()
+    if cuda:
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+    timings = []
+    for _ in range(samples):
+        start = perf_counter_ns()
+        out = invoke()
+        if cuda:
+            torch.cuda.synchronize()
+        timings.append((perf_counter_ns()-start)/1e6)
+        if any(not np.array_equal(before, after) for before, after in zip(expected, out, strict=True)):
+            raise ValueError("同输入同权重的预测重复执行不一致")
+    return timings, expected
+
+
+def expected_prediction(arm, folder, source_hashes, key):
+    if arm != "cv":
+        path = folder / "validation_predictions.npz"
+        if sha256(path) != source_hashes[path.name]:
+            raise ValueError("原评分预测哈希有变")
+        with np.load(path) as archive:
+            return archive["predictions"][0]
+    path = folder / "predictions.csv"
+    if sha256(path) != source_hashes[path.name]:
+        raise ValueError("原 CV 预测哈希有变")
+    points = {}
+    with path.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if row["source_file"] == key["source_file"] and row["track_id"] == str(key["track_id"]):
+                t = round(float(row["relative_time_s"]) * 10)
+                if t in points or row["mode"] != "0" or row["prediction_valid"] != "True":
+                    raise ValueError("原 CV 目标预测网格重复或无效")
+                points[t] = (float(row["local_x_m"]), float(row["local_y_m"]))
+    if set(points) != set(range(1, 51)):
+        raise ValueError("原 CV 目标缺少五秒内的预测")
+    return np.array([[points[t] for t in range(1, 51)]])
+
+
+def benchmark_case(arm, seed, seed_dir, hashes, raw, key, device):
+    gc.collect()
+    torch.cuda.empty_cache()
+    reference = expected_prediction(arm, seed_dir, hashes, key)
+    weight_sha = hashes.get("best.pt")
+    model, invoke, label = model_call(arm, seed_dir, raw, device, weight_sha)
+    gpu = model is not None
+    with torch.inference_mode():
+        ms, (xy, weights, valid) = timed(invoke, gpu)
+    peak = torch.cuda.max_memory_allocated() if gpu else 0
+    params = sum(p.numel() for p in model.parameters()) if gpu else 0
+    modes = 6 if gpu else 1
+    if (xy.shape != (1, modes, 50, 2) or not np.isfinite(xy).all() or not valid.all()
+            or not np.allclose(weights.sum(-1), 1, rtol=0, atol=1e-6)):
+        raise ValueError("输出形状、有限性或概率异常")
+    delta = float(np.max(np.abs(reference - xy[0])))
+    if not delta <= 1e-4:
+        raise ValueError(f"实测单目标与原评分批量预测误差 {delta} m 超限")
+    return {"arm": arm, "seed": seed, "device": label, "K": modes, "parameters": params,
+            "cuda_peak_allocated_bytes": peak, "p50_ms": float(np.median(ms)), "p95_ms": float(np.percentile(ms, 95)),
+            "max_ms": max(ms), "max_difference_from_saved_m": delta, "best_sha256": weight_sha}, ms
+
+
+def figures(dest, rows, raw_csv):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({"font.sans-serif": ["Microsoft YaHei", "SimHei", "DejaVu Sans"],
+                         "axes.unicode_minus": False, "svg.fonttype": "none"})
+    fig, ax = plt.subplots(figsize=(10, 7), layout="constrained")
+    names = list(dict.fromkeys(r["arm"] for r in rows))
+    for r in rows:
+        shift = {None: 0, 17: -.15, 29: 0, 43: .15}[r["seed"]]
+        y = names.index(r["arm"]) + shift
+        ax.plot([r["p50_ms"], r["p95_ms"]], [y, y], color="#297b82")
+        ax.plot(r["p50_ms"], y, marker="o", color="#297b82", markersize=4)
+        ax.plot(r["p95_ms"], y, marker="|", color="#944211")
+    ax.set(yticks=range(len(names)), yticklabels=names, xscale="log", xlabel="同步接口耗时（毫秒，对数刻度）",
+           title="TFD 同一场景单目标预测耗时｜圆点为中位数，竖线为第95百分位")
+    ax.grid(axis="x", alpha=.25)
+    outputs = []
+    for ext in ("png", "svg"):
+        file = dest / f"预测矩阵单目标延迟与长尾.{ext}"
+        fig.savefig(file, dpi=160)
+        outputs.append({"file": file.name, "sha256": sha256(file), "source": raw_csv.name, "source_sha256": sha256(raw_csv)})
+    plt.close(fig)
+    write_json(dest / "预测性能图表来源与哈希.json", {"outputs": outputs})
+
+
+def run(root, matrix):
+    receipt = matrix / "TFD验证矩阵.json"
+    report = json.loads(receipt.read_bytes())
+    if report["status"] != "completed":
+        raise ValueError("须使用已完成的 TFD 矩阵")
+    dest = root / NODE / "03_验收证据" / f"n22_tfd_latency_{uuid4().hex}"
+    dest.mkdir(parents=True, exist_ok=False)
+    try:
+        raw, input_info = prepare_inputs(root)
+        arm_list = ("cv", "gru", "hivt", "full", *ARMS)
+        cases = {}
+        for row in report["runs"]:
+            key = (row["arm"], None if row["arm"] == "cv" else int(row["seed"]))
+            if key in cases:
+                raise ValueError(f"矩阵重复项 {key}")
+            cases[key] = row
+        expected = [(arm, s) for arm in arm_list for s in ((None,) if arm == "cv" else (17, 29, 43))]
+        if set(cases) != set(expected):
+            raise ValueError("已完成矩阵的模型/种子清单不完整")
+        device = select_device("cuda:0", torch)
+        seed_everything(17, torch)
+        results = []
+        raw_csv = dest / "逐次同步预测耗时.csv"
+        with execution_lock(root / "artifacts/节点资料/N17_检测器比较/.gpu_0.lock"), raw_csv.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(("模型", "种子", "计时序号", "耗时_ms"))
+            for arm, seed in expected:
+                row = cases[arm, seed]
+                folder = (matrix / row["directory"]).resolve()
+                if not folder.is_relative_to((root / "artifacts").resolve()):
+                    raise ValueError("模型验证产物须属于项目硬盘")
+                summary, ms = benchmark_case(arm, seed, folder, row["source_sha256"], raw, input_info["target"], device)
+                writer.writerows((arm, seed, i, value) for i, value in enumerate(ms, 1))
+                f.flush()
+                results.append(summary)
+        figures(dest, results, raw_csv)
+        write_json(dest / "预测接口时延核验.json", dict(status="verified", matrix_sha256=sha256(receipt), environment=inventory(torch, device),
+                   input=input_info, batch=1, warmup=WARMUP, measured_per_config=REPETITIONS, boundary="主机内存已准备的合法输入至主机目标米制轨迹、概率和有效位；含传输与适配器图打包",
+                   exclusions="输入缓存准备、数据读取、检测、通信、风险决策与执行", timings_sha256=sha256(raw_csv), rows=results))
+    except Exception as error:
+        write_json(dest / "运行失败.json", {"status":"failed","error":repr(error)})
+        raise
+    print(dest)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--matrix-run", type=Path)
+    args = parser.parse_args()
+    root = Path(os.environ.get("OCCLUACTISAFE_DATASET_ROOT", read_config()["dataset_root"])).resolve()
+    if args.matrix_run is None:
+        manifests = list((root / NODE / "02_运行产物").glob("n22_tfd_matrix_*/TFD验证矩阵.json"))
+        if len(manifests) != 1:
+            raise ValueError(f"发现 {len(manifests)} 份矩阵清单，可用 --matrix-run 指定已完成的目录")
+        args.matrix_run = manifests[0].parent
+    run(root, args.matrix_run.resolve())
