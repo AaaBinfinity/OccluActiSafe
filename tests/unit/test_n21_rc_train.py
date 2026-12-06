@@ -116,6 +116,13 @@ class RCTrainingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "跳过"):
                 tr.optimize_batch(model, scene_loss, optimizer, Invalid(), np.arange(4), cfg(), torch.device("cpu"))
             called.assert_not_called()
+        with TemporaryDirectory() as tmp, patch.object(tr, "plots"):
+            dest=Path(tmp)/"seed_17"
+            with self.assertRaisesRegex(ValueError, "跳过"):
+                tr.train_seed(cfg(),Invalid(),Bank(),Net,scene_loss,dest,torch.device("cpu"),contract())
+            failure=json.loads((dest/"failure.json").read_bytes())
+            self.assertEqual(failure["last_logged_step"],0)
+            self.assertEqual(failure["attempted_target_indices"],np.random.default_rng(17).permutation(7)[:4].tolist())
 
     def test_chinese_gallery_records_all_native_figures(self):
         with TemporaryDirectory() as tmp:

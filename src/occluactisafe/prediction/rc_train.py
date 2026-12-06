@@ -172,6 +172,7 @@ def train_seed(cfg, train, val, model_factory, loss_fn, dest, device, contract, 
     log = StepLog(dest / "step_metrics.csv", source=Path(resume).parent/"step_metrics.csv" if resume else None,
                   steps=progress["steps"], prefix_sha256=progress["step_log_prefix_sha256"])
     active = 0
+    attempted_ids = []
     boundary = True
     try:
         snapshot("latest.pt")
@@ -191,6 +192,7 @@ def train_seed(cfg, train, val, model_factory, loss_fn, dest, device, contract, 
                     torch.cuda.synchronize(device)
                 tick = time.perf_counter()
                 active = len(ids)
+                attempted_ids = ids.tolist()
                 terms = optimize_batch(model, loss_fn, optimizer, train, ids, cfg, device)
                 if device.type == "cuda":
                     torch.cuda.synchronize(device)
@@ -205,6 +207,7 @@ def train_seed(cfg, train, val, model_factory, loss_fn, dest, device, contract, 
                                 epoch_loss_sum=progress["epoch_loss_sum"]+terms["loss"],
                                 epoch_grad_max=max(progress["epoch_grad_max"],terms["gradient_norm_before_clip"]))
                 active = 0
+                attempted_ids = []
                 if step % 200 == 0 or step == pause_after_step:
                     snapshot("latest.pt")
                     print(f"N21 seed={seed} step={step} lr={rate:.9g} loss={terms['loss']:.5f}", flush=True)
@@ -259,7 +262,9 @@ def train_seed(cfg, train, val, model_factory, loss_fn, dest, device, contract, 
             try:snapshot("latest.pt")
             except Exception as save_error:checkpoint_error=repr(save_error)
         write_json(dest/"failure.json",dict(error=repr(exc),last_logged_step=log.rows,active_batch_size=active,
-                                            elapsed_seconds=elapsed(),checkpoint_error=checkpoint_error))
+                                            attempted_target_indices=attempted_ids,epoch_index=progress["epoch"],
+                                            next_batch=progress["next_batch"],elapsed_seconds=elapsed(),
+                                            checkpoint_error=checkpoint_error))
         try:plots(dest)
         except Exception as plot_error:write_json(dest/"plot_failure.json",dict(error=repr(plot_error)))
         raise
@@ -284,7 +289,8 @@ def run(cfg, *, action=None, seed=None, resume=None, pause_after_step=None):
     directory=root/cfg["output"]/f"n21_rc_stgt_{action}_{uuid4().hex}"
     directory.mkdir(parents=True,exist_ok=False)
     print(f"N21 {action} {directory}",flush=True)
-    status={"status":"running","run_id":directory.name,"action":action}
+    status={"status":"running","run_id":directory.name,"action":action,
+            "requested_seeds":list(cfg["seeds"] if seed is None else (seed,)), "pause_after_step":pause_after_step}
     write_json(directory/"status.json",status)
     try:
         from . import rc_data, rc_stgt
