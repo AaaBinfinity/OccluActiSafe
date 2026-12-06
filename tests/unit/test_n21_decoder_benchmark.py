@@ -89,3 +89,23 @@ class DecoderBenchmarkTests(unittest.TestCase):
                 candidates.run(Path("root"), [])
             lock.assert_not_called()
             device.assert_not_called()
+
+    def test_target_frame_uses_its_own_three_seed_evidence(self):
+        from scripts import audit_n21_endpoint_misses as histories
+        from scripts import score_n21_target_frame as scores
+
+        root, trial = Path("root"), Path("run")
+        old = {"contract": {"data": {"cache": "frozen"}}}
+        new = {"new": True}
+        rows = [{"seed": seed, "run_manifest_sha256": "trial-sha", "arm": "run-id"} for seed in (17,29,43)]
+        reports = [{"runs": {scores.BASE: [{"directory": "base/seed_17"}]}}, {"manifest.json": "base-sha"}, old, new]
+        with (patch.object(candidates, "read", side_effect=reports), patch.object(candidates, "verified"),
+              patch.object(candidates, "relocated", return_value=Path("base/seed_17")),
+              patch.object(histories, "extra_runs", return_value=rows) as restored,
+              patch.object(scores, "verify_recipe") as recipe):
+            result = candidates.target_frame_runs(root, trial)
+        restored.assert_called_once_with(trial, root, old["contract"]["data"])
+        recipe.assert_called_once_with(new, old)
+        self.assertEqual([(r["arm"], r["seed"]) for r in result], [(scores.ARM, seed) for seed in (17,29,43)])
+        with self.assertRaisesRegex(ValueError, "分别计时"):
+            candidates.run(root, [Path("other")], target_frame=trial)

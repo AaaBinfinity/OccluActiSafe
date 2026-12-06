@@ -11,7 +11,7 @@ import torch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "src"))
-from scripts.audit_n21_decoder_comparison import CANDIDATES, DECODERS, MATRIX, candidate_rows, relocated
+from scripts.audit_n21_decoder_comparison import CANDIDATES, MATRIX, candidate_rows, relocated
 from scripts.benchmark_n22_prediction import (REPETITIONS, WARMUP, benchmark_case, figures,
                                               prepare_inputs, rc_invoker)
 from occluactisafe.common.device import inventory, seed_everything, select_device
@@ -20,6 +20,7 @@ from occluactisafe.evaluation.prediction_matrix_scores import verified
 from occluactisafe.experiments.detector_server import execution_lock
 from occluactisafe.experiments.prediction_matrix import publish
 from occluactisafe.prediction.evaluate import sha256
+from occluactisafe.prediction.rc_train import COMPARISON_DECODERS as DECODERS
 
 
 NODE = Path("artifacts/节点资料/N21_可靠性时空图预测")
@@ -79,16 +80,34 @@ def case_status(row):
             "status": "verified" if same and row["status"] == "verified" else "prediction_mismatch"}
 
 
-def run(root, directories, measure=False):
-    rows = find_runs(root, directories)
+def target_frame_runs(root, directory):
+    from scripts.audit_n21_endpoint_misses import extra_runs
+    from scripts.score_n21_target_frame import ARM, BASE, BASE_INDEX, REF, REF_SHA, verify_recipe
+
+    previous = read(verified(root / REF, REF_SHA))["runs"][BASE]
+    baseline = relocated(root, previous[0]["directory"]).parent
+    index = read(verified(baseline / "evidence_index.json", BASE_INDEX))
+    old = read(verified(baseline / "manifest.json", index["manifest.json"]))
+    rows = extra_runs(directory, root, old["contract"]["data"])
+    manifest = read(verified(directory / "manifest.json", rows[0]["run_manifest_sha256"]))
+    verify_recipe(manifest, old)
+    require([row["seed"] for row in rows] == list(SEEDS), "行进坐标对照缺少规定的三个种子")
+    return [{**row, "arm": ARM} for row in rows]
+
+
+def run(root, directories, measure=False, *, target_frame=None):
+    require(target_frame is None or not directories, "新臂与原有三臂须分别计时")
+    rows = find_runs(root, directories) if target_frame is None else target_frame_runs(root, target_frame)
+    expected = 9 if target_frame is None else len(SEEDS)
     frozen = read(verified(root / N22_TIME, N22_TIME_SHA))
     raw, info = prepare_inputs(root)
     require(info == frozen["input"] and frozen["batch"] == 1 and frozen["warmup"] == WARMUP
             and frozen["measured_per_config"] == REPETITIONS, "基准目标、20预热/200实测协议或历史身份改变")
     if not measure:
-        print(f"9 份训练权重、原始预测、配置与样本顺序已核对；首个验证目标 {info['target']['track_id']}。")
+        print(f"{expected} 份训练权重、原始预测、配置与样本顺序已核对；首个验证目标 {info['target']['track_id']}。")
         return None
-    dest = root / NODE / "03_验收证据" / ("n21_decoder_latency_" + uuid4().hex)
+    prefix = "n21_decoder_latency_" if target_frame is None else "n21_target_frame_latency_"
+    dest = root / NODE / "03_验收证据" / (prefix + uuid4().hex)
     dest.mkdir(parents=True, exist_ok=False)
     print(dest, flush=True)
     timings = dest / "逐次同步预测耗时.csv"
@@ -129,7 +148,7 @@ def run(root, directories, measure=False):
                         REPO / "scripts/audit_n21_decoder_comparison.py", REPO / "src/occluactisafe/prediction/rc_inference.py",
                         REPO / "src/occluactisafe/prediction/rc_stgt.py", REPO / "src/occluactisafe/prediction/rc_train.py")
         publish(dest / "候选解码器时延与重放核验.json", {
-            "status": "verified" if len(passed) == 9 else "failed", "passed": len(passed), "failed": 9-len(passed),
+            "status": "verified" if len(passed) == expected else "failed", "passed": len(passed), "failed": expected-len(passed),
             "domain": "TFD model_val", "environment": env, "input": info, "batch": 1,
             "warmup": WARMUP, "measured_per_config": REPETITIONS, "rows": done,
             **{k: frozen[k] for k in ("boundary", "exclusions", "memory", "equivalence")},
@@ -142,7 +161,7 @@ def run(root, directories, measure=False):
         raise
     finally:
         publish(dest / "计时产物与哈希.json", {f.name: sha256(f) for f in sorted(dest.iterdir()) if f.is_file()})
-    require(len(passed) == 9, f"通过 {len(passed)}/9，失败与逐次原值已保留在 {dest}")
+    require(len(passed) == expected, f"通过 {len(passed)}/{expected}，失败与逐次原值已保留在 {dest}")
     return dest
 
 
@@ -150,6 +169,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-root", type=Path, default=Path(os.environ.get("OCCLUACTISAFE_DATASET_ROOT", "H:/OccluActiSafeDataset")))
     parser.add_argument("--candidate-run", type=Path, action="append", default=[])
+    parser.add_argument("--target-frame-run", type=Path, help="独立计时已完成的目标行进坐标三种子训练目录")
     parser.add_argument("--action", choices=("check", "measure"), default="check")
     args = parser.parse_args()
-    run(args.dataset_root.resolve(), args.candidate_run, args.action == "measure")
+    run(args.dataset_root.resolve(), args.candidate_run, args.action == "measure", target_frame=args.target_frame_run)
