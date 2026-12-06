@@ -1,4 +1,6 @@
 """可靠性感知车路协同时空图 Transformer 及米制多模态监督。"""
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -13,12 +15,19 @@ from .temporal import TemporalEncoder
 class RCSTGT(nn.Module):
     def __init__(self, *, historical_steps=50, future_steps=50, num_modes=6, map_features=12,
                  hidden_dim=128, dropout=.1, attention_heads=8, ffn_dim=256,
-                 temporal_layers=2, spatial_layers=2, neighbor_radius_m=60.):
+                 temporal_layers=2, spatial_layers=2, neighbor_radius_m=60.,
+                 decoder="direct", future_dt_s=.1):
         super().__init__()
         if min(historical_steps,future_steps,num_modes,map_features,hidden_dim,attention_heads,ffn_dim,temporal_layers,spatial_layers)<1:
             raise ValueError("时域、层数、模式数及维度必须为正")
         if hidden_dim%attention_heads or neighbor_radius_m<=0:
             raise ValueError("头宽或邻接半径非法")
+        if decoder not in ("direct", "incremental", "velocity_residual"):
+            raise ValueError("未知的轨迹解码方式")
+        if isinstance(future_dt_s, bool) or not math.isfinite(future_dt_s) or future_dt_s <= 0:
+            raise ValueError("未来采样间隔必须为有限正秒数")
+        self.decoder = decoder
+        self.future_dt_s = float(future_dt_s)
         self.historical_steps,self.future_steps,self.num_modes=historical_steps,future_steps,num_modes
         self.map_features,self.neighbor_radius_m=map_features,neighbor_radius_m
         self.fusion=MaskedSourceFusion(hidden_dim)
@@ -62,14 +71,22 @@ class RCSTGT(nn.Module):
         static=self.static(torch.cat((size,size_mask,F.one_hot(category,4)),dim=-1))
         z=torch.where(usable[...,None],z+static,0.)
         anchor=real("anchor_position")
-        adj,edges=relation_graph(usable,anchor,real("anchor_velocity"),real("anchor_heading"),real("anchor_age"),
-            mask("anchor_velocity_known"),mask("anchor_heading_known"),mask("anchor_age_known"),
+        velocity = real("anchor_velocity")
+        velocity_known = mask("anchor_velocity_known")
+        adj,edges=relation_graph(usable,anchor,velocity,real("anchor_heading"),real("anchor_age"),
+            velocity_known,mask("anchor_heading_known"),mask("anchor_age_known"),
             mask("same_lane"),mask("conflict"),mask("same_lane_known"),mask("conflict_known"),self.neighbor_radius_m)
         for block in self.spatial:
             z=block(z,usable,adj,edges)
         lanes,lane_valid=self.map(real("lane_vectors"),mask("lane_mask"))
         z=self.cross(z,usable,lanes,lane_valid)
         delta=self.displacement(z[:,:,None]+self.mode.weight).reshape(b,n,self.num_modes,self.future_steps,2)
+        if self.decoder == "velocity_residual":
+            # 速度为米/秒，每格增加速度乘以秒数；缺测时保留学习到的逐步位移。
+            known_velocity = torch.where((usable & velocity_known)[..., None], velocity, 0.)
+            delta = delta + known_velocity[:, :, None, None, :] * self.future_dt_s
+        if self.decoder != "direct":
+            delta = delta.cumsum(dim=3)
         pred=torch.where(usable[:,:,None,None,None],anchor[:,:,None,None,:]+delta,0.)
         logits=torch.where(usable[...,None],self.logits(z),0.)
         out=dict(pred=pred,mode_logits=logits,weights=logits.softmax(-1)*usable[:,:,None],prediction_valid=usable)
