@@ -49,8 +49,14 @@ class RoadRelations:
 
     @classmethod
     def read(cls,root,identities):
+        ordered=sorted(identities.items(),key=lambda p:int(Path(p[0]).stem.removeprefix("yizhuang_hdmap")))
+        return cls.from_files(root, ordered)
+
+    @classmethod
+    def from_files(cls,root,ordered):
+        """依据明确的发布顺序和文件 SHA 建立车道关系索引。"""
         unique={}
-        for name,expected in sorted(identities.items(),key=lambda p:int(Path(p[0]).stem.removeprefix("yizhuang_hdmap"))):
+        for name,expected in ordered:
             path=root/name
             if file_sha(path)!=expected:
                 raise ValueError("N21 所用路网与 N20 发布图身份不一致")

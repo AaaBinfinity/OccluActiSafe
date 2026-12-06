@@ -67,6 +67,12 @@ class CityLanes:
                       key=lambda p: int(p.stem.removeprefix("yizhuang_hdmap")))
         if not maps:
             raise FileNotFoundError(f"缺少 TFD PEK 官方矢量地图：{maps_root}")
+        return cls.from_files(maps)
+
+    @classmethod
+    def from_files(cls, maps):
+        """使用显式、按发布顺序列出的地图文件，使同一选段算法也可用于单路口。"""
+        maps = tuple(Path(path) for path in maps)
         by_id, sources = {}, {}
         total = 0
         for path in maps:
