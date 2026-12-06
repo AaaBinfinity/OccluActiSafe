@@ -19,6 +19,7 @@ from occluactisafe.evaluation.hivt_result_audit import N07_SHA, SEEDS, identity,
 from occluactisafe.evaluation.prediction_matrix_scores import reference, verified
 from occluactisafe.experiments.prediction_matrix import publish
 from occluactisafe.prediction.evaluate import sha256
+from occluactisafe.prediction.trajectory_selection import select
 
 END = "endpoint_supervision"
 VEL = "velocity_residual"
@@ -32,22 +33,6 @@ SEAL = "三种子选择封存与输入哈希.json"
 REPORT = "双模型轨迹选模开发结果.json"
 PAIRS = "三种子逐目标单条误差与配对变化.csv"
 OUTPUT_INDEX = "双模型选模产物与哈希.json"
-
-
-def select(ep, el, vp, vl):
-    """输入全是历史决定的预测。精确同距按原候选 logit、再按原索引选择。"""
-    if ep.ndim != 4 or ep.shape[1:] != (6,50,2) or ep.shape != vp.shape or el.shape != ep.shape[:2] or vl.shape != el.shape:
-        raise ValueError("两模型必须同目标、六候选、五十步米制二维预测")
-    if not all(np.isfinite(a).all() for a in (ep,el,vp,vl)):
-        raise ValueError("预测或logit非有限")
-    i = np.arange(len(ep))
-    vt = vl.argmax(axis=1)
-    delta = np.asarray(ep, dtype=np.float64) - np.asarray(vp[i,vt], dtype=np.float64)[:,None]
-    distance = np.linalg.norm(delta, axis=-1).mean(axis=-1)
-    eligible = distance == distance.min(axis=1, keepdims=True)
-    chosen = np.argmax(np.where(eligible, el, -np.inf), axis=1)
-    return dict(chosen=chosen, endpoint_top1=el.argmax(axis=1), velocity_top1=vt, distance_m=distance,
-                selected_xy_m=ep[i,chosen])
 
 
 def freeze(root, out):
@@ -85,7 +70,9 @@ def freeze(root, out):
             "keys_sha256":N07_SHA["model_val_targets.json"], "sets":entries,
             "rule":"同种子速度残差最高概率轨迹，50步二维欧氏距离均值最小，精确同距取终点监督原logit最大再取最小索引。",
             "candidate_bank":"终点监督原六条米制预测，顺序及全部坐标保持原预测文件身份",
-            "source_code_sha256":sha256(Path(__file__)), "training_data":recipes[END]["data"]}
+            "source_code_sha256":sha256(Path(__file__)),
+            "selector_source_sha256":sha256(REPO/"src/occluactisafe/prediction/trajectory_selection.py"),
+            "training_data":recipes[END]["data"]}
     publish(out/SEAL,seal)
     return sha256(out/SEAL)
 
